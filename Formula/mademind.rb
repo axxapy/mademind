@@ -14,23 +14,23 @@ class Mademind < Formula
 
   on_macos do
     on_arm do
-      url "https://github.com/axxapy/mademind/releases/download/v0.2.1/mademind-0.2.1-macos-arm64.tar.gz"
-      sha256 "ab3a43c573fb588a4e20db8c4cda7d26c41d1b605317d4c9136f51ece9d3e600"
+      url "https://github.com/axxapy/mademind/releases/download/v0.2.2/mademind-0.2.2-macos-arm64.tar.gz"
+      sha256 "9b4c1efbb2e81ca7e759d8b844f052bc3fa8298ec8cb2dfa6eb9139d680e511b"
     end
     on_intel do
-      url "https://github.com/axxapy/mademind/releases/download/v0.2.1/mademind-0.2.1-macos-x86_64.tar.gz"
-      sha256 "ec9db394b7c2c3ca581f5fbc5d5dff3c2b6a1cdb15c3a9023e91df609202c272"
+      url "https://github.com/axxapy/mademind/releases/download/v0.2.2/mademind-0.2.2-macos-x86_64.tar.gz"
+      sha256 "aa854341292e63affadaec4cb447939cba91c0b838fb749f6d1e222ef1b3bd52"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/axxapy/mademind/releases/download/v0.2.1/mademind-0.2.1-linux-arm64-musl.tar.gz"
-      sha256 "fdfc4a9315a51275f1b262a0dc968969374453e2b641490567b41a17a078b42c"
+      url "https://github.com/axxapy/mademind/releases/download/v0.2.2/mademind-0.2.2-linux-arm64-musl.tar.gz"
+      sha256 "1fdc0310cd14799fc272b7d000138ca7be2953222c15f0992c68d49d18f28535"
     end
     on_intel do
-      url "https://github.com/axxapy/mademind/releases/download/v0.2.1/mademind-0.2.1-linux-x86_64-musl.tar.gz"
-      sha256 "8ab5fbbbbe472b23e0cdd9df5f5d5c4c57d391a2677aadc6751f23324372f4fc"
+      url "https://github.com/axxapy/mademind/releases/download/v0.2.2/mademind-0.2.2-linux-x86_64-musl.tar.gz"
+      sha256 "a9ac35a554ede88ba7f1ad3a8438585f2122fdf07b1f5f823e5ba98ab14901e7"
     end
   end
 
