@@ -5,8 +5,8 @@
 #   brew install axxapy/mademind/mademind
 #   brew services start mademind      # serves ~/.config/mademind/config.toml
 #
-# New release: scripts/bump-formula.sh <version> (version + sha256 values
-# from the release's SHA256SUMS).
+# Bumped by the release workflow (formula job) after each release; by hand:
+# scripts/bump-formula.sh <version> (URLs + sha256 from SHA256SUMS).
 class Mademind < Formula
   desc "Your notes, searchable by your AI agents (qmd-compatible search server)"
   homepage "https://github.com/axxapy/mademind"

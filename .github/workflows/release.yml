@@ -2,6 +2,8 @@
 #   - build every platform on its own runner and publish a GitHub Release with
 #     the archives, the Arch package (mademind-cuda, x86_64) and SHA256SUMS (no Windows arm64 build yet: llama.cpp needs
 #     clang there; Windows on ARM runs the x86_64 build under emulation);
+#   - point the Homebrew formula (Formula/mademind.rb) at the release and push
+#     that to master;
 #   - build the container images (native runners) and push them to Docker Hub
 #     as <DOCKERHUB_USERNAME>/mademind:
 #       X.Y.Z, X.Y, latest                  (Dockerfile: builtin engine; amd64 + arm64)
@@ -149,6 +151,38 @@ jobs:
             --notes-file notes.md \
             --generate-notes \
             --verify-tag
+
+  formula:
+    # Points Formula/mademind.rb (this repo is its own Homebrew tap) at the
+    # published release and pushes that to master. Skipped for a tag that
+    # isn't the newest, so re-running an old release never downgrades it.
+    needs: release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: master
+          fetch-depth: 0
+
+      - name: Bump and push
+        run: |
+          newest="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n1)"
+          if [[ "${GITHUB_REF_NAME}" != "${newest}" ]]; then
+            echo "${GITHUB_REF_NAME} is not the newest tag (${newest}); formula unchanged"
+            exit 0
+          fi
+          scripts/bump-formula.sh "${GITHUB_REF_NAME#v}"
+          if git diff --quiet -- Formula/mademind.rb; then
+            echo "formula already at ${GITHUB_REF_NAME}"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Formula: ${GITHUB_REF_NAME#v}" -- Formula/mademind.rb
+          git pull --rebase origin master
+          git push origin HEAD:master
 
   image:
     name: image ${{ matrix.variant }} ${{ matrix.arch }}

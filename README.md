@@ -120,7 +120,7 @@ make dist                          # Linux release archives (docker + zig)
 scripts/arch-package.sh            # Arch package (mademind-cuda) in an archlinux container
 ```
 
-Pushing a `vX.Y.Z` tag builds all platforms, publishes a GitHub release and pushes the images to Docker Hub. Then `scripts/bump-formula.sh X.Y.Z` points the Homebrew formula at the new release.
+Pushing a `vX.Y.Z` tag builds all platforms, publishes a GitHub release and pushes the images to Docker Hub, then points the Homebrew formula at the new release and commits that to `master` (by hand: `scripts/bump-formula.sh X.Y.Z`).
 
 ## License
 
