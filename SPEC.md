@@ -1,6 +1,6 @@
 # mademind — specification
 
-What mademind does, precisely. For a quick start see [README.md](README.md); for agents, [AGENTS.md](AGENTS.md). Version 0.2.2.
+What mademind does, precisely. For a quick start see [README.md](README.md); for agents, [AGENTS.md](AGENTS.md). Version 0.3.0.
 
 ## 1. Overview
 
