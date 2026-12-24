@@ -4,13 +4,14 @@
 //! Proxy-only mode ([external] upstream set) spawns nothing.
 
 use std::io;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{bail, Context};
+use anyhow::{anyhow, bail, Context};
 use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::{header, HeaderName, StatusCode};
@@ -114,13 +115,41 @@ impl External {
     }
 }
 
-/// Write the collections from config.toml as qmd's index.yml (JSON, which
-/// qmd's YAML parser reads) into `dir`, for QMD_CONFIG_DIR.
-pub fn write_index_config(cfg: &Config, dir: &std::path::Path) -> anyhow::Result<()> {
-    std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
-    let text = serde_json::to_string_pretty(&cfg.index_json())?;
-    let file = dir.join("index.yml");
-    std::fs::write(&file, text).with_context(|| format!("writing {}", file.display()))
+/// The directory for QMD_CONFIG_DIR; removed when dropped.
+pub struct IndexConfig(PathBuf);
+
+impl IndexConfig {
+    /// Write the collections from config.toml as qmd's index.yml (JSON, which
+    /// qmd's YAML parser reads) into a new directory only this user can enter:
+    /// the temp dir is shared, and qmd runs the update commands of its config.
+    pub fn write(cfg: &Config) -> anyhow::Result<IndexConfig> {
+        let mut id = [0u8; 8];
+        getrandom::fill(&mut id).map_err(|e| anyhow!("random: {e}"))?;
+        let name = format!("mademind-qmd-{:016x}", u64::from_ne_bytes(id));
+        let dir = std::env::temp_dir().join(name);
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        // Fails if it exists, so nobody can have prepared it.
+        builder
+            .create(&dir)
+            .with_context(|| format!("creating {}", dir.display()))?;
+        let index = IndexConfig(dir);
+        let file = index.0.join("index.yml");
+        let text = serde_json::to_string_pretty(&cfg.index_json())?;
+        std::fs::write(&file, text).with_context(|| format!("writing {}", file.display()))?;
+        Ok(index)
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for IndexConfig {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 fn output_text(o: &Output) -> String {
@@ -331,7 +360,11 @@ pub fn run_supervisor(bin: &str, host: &str, port: u16, retry: Duration, stop: A
                             thread::sleep(Duration::from_millis(200));
                         }
                         Err(e) => {
-                            eprintln!("mademind: qmd mcp wait error: {e}");
+                            // Don't leave it running beside its successor.
+                            eprintln!("mademind: qmd mcp wait error: {e}; restarting");
+                            metric_set("mademind_mcp_ready", &[], 0.0);
+                            let _ = child.kill();
+                            let _ = child.wait();
                             break;
                         }
                     }
@@ -352,7 +385,6 @@ mod tests {
     use axum::http::Request as HttpRequest;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
-    use std::path::{Path, PathBuf};
     use tower::ServiceExt;
 
     fn tmpdir(tag: &str) -> PathBuf {
@@ -390,7 +422,6 @@ mod tests {
 
     #[test]
     fn write_index_config_emits_collections() {
-        let d = tmpdir("index");
         let mut cfg = Config::default();
         cfg.collections.insert(
             "notes".into(),
@@ -399,12 +430,16 @@ mod tests {
                 ..Default::default()
             },
         );
-        write_index_config(&cfg, &d).unwrap();
+        let index = IndexConfig::write(&cfg).unwrap();
+        let d = index.dir().to_path_buf();
+        let mode = fs::metadata(&d).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700, "private");
         let v: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(d.join("index.yml")).unwrap()).unwrap();
         assert_eq!(v["collections"]["notes"]["path"], "/data/notes");
         assert_eq!(v["collections"]["notes"]["pattern"], "**/*.md");
-        let _ = fs::remove_dir_all(&d);
+        drop(index);
+        assert!(!d.exists(), "removed");
     }
 
     #[test]

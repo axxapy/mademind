@@ -90,6 +90,12 @@ fn serve(path: PathBuf) {
         ));
     };
     let scopes = cfg.scopes(kind).unwrap_or_else(|e| die(e));
+    let auth = auth::load_auth_state(&cfg.auth);
+    // Before the engine starts anything that dying here would leave behind.
+    let port = cfg.http.port;
+    let listener = std::net::TcpListener::bind(("0.0.0.0", port))
+        .and_then(|l| l.set_nonblocking(true).map(|_| l))
+        .unwrap_or_else(|e| die(format!("cannot bind :{port}: {e}")));
     // The builtin engine (rqmd, llama.cpp) reads its settings from the
     // environment; set it before any thread exists.
     #[cfg(feature = "builtin-engine")]
@@ -98,13 +104,12 @@ fn serve(path: PathBuf) {
     }
     // external: qmd reads its collections from $QMD_CONFIG_DIR/index.yml,
     // generated here from config.toml and inherited by every qmd child.
-    if kind == EngineKind::External {
-        let dir = std::env::temp_dir().join(format!("mademind-qmd-{}", std::process::id()));
-        if let Err(e) = engine::external::write_index_config(&cfg, &dir) {
-            die(format!("external engine: {e:#}"));
-        }
-        std::env::set_var("QMD_CONFIG_DIR", &dir);
-    }
+    let _index_config = (kind == EngineKind::External).then(|| {
+        let index = engine::external::IndexConfig::write(&cfg)
+            .unwrap_or_else(|e| die(format!("external engine: {e:#}")));
+        std::env::set_var("QMD_CONFIG_DIR", index.dir());
+        index
+    });
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -142,11 +147,10 @@ fn serve(path: PathBuf) {
 
     let state = Arc::new(http::AppState {
         collections: scopes,
-        auth: auth::load_auth_state(&cfg.auth),
+        auth,
         hosts: host::AllowedHosts::new(&cfg.http.allowed_hosts),
     });
     let app = http::router(state, engine.router());
-    let port = cfg.http.port;
     rt.block_on(async {
         tokio::spawn(engine::run_embed_loop(
             Arc::clone(&engine),
@@ -158,9 +162,8 @@ fn serve(path: PathBuf) {
                 cfg.watcher.rescan_minutes,
             ));
         }
-        let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))
-            .await
-            .unwrap_or_else(|e| die(format!("cannot bind :{port}: {e}")));
+        let listener = tokio::net::TcpListener::from_std(listener)
+            .unwrap_or_else(|e| die(format!("listener :{port}: {e}")));
         eprintln!("mademind: http on :{port}");
         let served = axum::serve(
             listener,
