@@ -123,6 +123,9 @@ pub fn reindex_collection(
         }
         files.push((abs.to_path_buf(), rel_str));
     }
+    // Not in the order of the directory on disk: of two files with the same
+    // handle, the same one wins everywhere.
+    files.sort();
 
     let total = files.len();
     let mut indexed = 0_usize;

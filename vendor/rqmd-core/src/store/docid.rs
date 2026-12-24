@@ -68,7 +68,7 @@ pub fn find_document_by_docid(
                 "SELECT d.collection || '/' || d.path AS filepath, d.hash
                  FROM documents d
                  WHERE d.active = 1 AND d.hash LIKE ?2 AND {IN_SET}
-                 LIMIT 1"
+                 ORDER BY d.collection, d.path LIMIT 1"
             ),
             params![set_param(collections), pattern],
             |row| {

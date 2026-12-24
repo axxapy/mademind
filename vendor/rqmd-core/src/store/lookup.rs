@@ -166,7 +166,7 @@ pub fn find_document(
                     "SELECT {cols} FROM documents d JOIN content ON content.hash = d.hash
                      WHERE 'qmd://' || d.collection || '/' || d.path LIKE ?2 AND d.active = 1
                        AND {IN_SET}
-                     LIMIT 1"
+                     ORDER BY d.collection, d.path LIMIT 1"
                 ),
                 params![set, format!("%{filepath}")],
                 |r| map_doc_row(r, options.include_body),
@@ -354,7 +354,7 @@ pub fn find_documents(
                             "SELECT {cols} FROM documents d JOIN content ON content.hash = d.hash
                              WHERE 'qmd://' || d.collection || '/' || d.path LIKE ?2 AND d.active = 1
                                AND {IN_SET}
-                             LIMIT 1"
+                             ORDER BY d.collection, d.path LIMIT 1"
                         ),
                         params![set, format!("%{name}")],
                         |r| map_doc_row(r, options.include_body),
@@ -386,7 +386,8 @@ pub fn find_documents(
         let sql = format!(
             "SELECT {cols} FROM documents d JOIN content ON content.hash = d.hash
              WHERE 'qmd://' || d.collection || '/' || d.path IN ({placeholders})
-               AND d.active = 1"
+               AND d.active = 1
+             ORDER BY d.collection, d.path"
         );
         let mut stmt = conn.prepare(&sql)?;
         let mapped = stmt
@@ -463,7 +464,8 @@ pub fn find_similar_files(
     let limit = limit.unwrap_or(5);
 
     let mut stmt = conn.prepare(&format!(
-        "SELECT d.path FROM documents d WHERE d.active = 1 AND {IN_SET}"
+        "SELECT d.path FROM documents d WHERE d.active = 1 AND {IN_SET}
+         ORDER BY d.path, d.collection"
     ))?;
     let paths: Vec<String> = stmt
         .query_map([set_param(collections)], |row| row.get::<_, String>(0))?
@@ -526,7 +528,8 @@ pub fn match_files_by_glob(
                 d.collection
          FROM documents d
          JOIN content ON content.hash = d.hash
-         WHERE d.active = 1 AND {IN_SET}"
+         WHERE d.active = 1 AND {IN_SET}
+         ORDER BY d.collection, d.path"
     ))?;
 
     let rows = stmt

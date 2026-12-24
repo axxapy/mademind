@@ -487,3 +487,38 @@ fn lookups_do_not_see_other_collections() {
         ["File not found: secret.md (did you mean: same.md?)"]
     );
 }
+
+/// Not in the order of indexing, which is the order of the directory on disk.
+#[test]
+fn several_matches_come_in_the_order_of_their_paths() {
+    let (_tmp, store) = open();
+    for path in ["c/x.md", "a/x.md", "b/x.md"] {
+        insert(&store, "docs", path, "X", "same text");
+    }
+    let found = store
+        .with_connection(|c| find_documents(c, "**/x.md", FindDocumentsOptions::default(), None))
+        .unwrap();
+    let paths: Vec<&str> = found
+        .docs
+        .iter()
+        .map(|d| match d {
+            MultiGetResult::Found(d) => d.filepath.as_str(),
+            MultiGetResult::Skipped { filepath, .. } => filepath.as_str(),
+        })
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            "qmd://docs/a/x.md",
+            "qmd://docs/b/x.md",
+            "qmd://docs/c/x.md"
+        ]
+    );
+    let docid = format!("#{}", &hash_content("same text")[..6]);
+    for name in ["x.md", docid.as_str()] {
+        match find(&store, name, false) {
+            FindDocumentOutcome::Found(d) => assert_eq!(d.filepath, "qmd://docs/a/x.md", "{name}"),
+            FindDocumentOutcome::NotFound(_) => panic!("{name} not found"),
+        }
+    }
+}
