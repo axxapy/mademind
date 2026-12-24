@@ -9,12 +9,12 @@
 FROM debian:bookworm
 RUN apt-get update -qq \
  && apt-get install -y -qq --no-install-recommends \
-      ca-certificates curl build-essential cmake perl pkg-config clang libclang-dev git \
+      ca-certificates curl build-essential cmake pkg-config clang libclang-dev git \
       gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross \
  && rm -rf /var/lib/apt/lists/*
 
 ENV RUSTUP_HOME=/usr/local/rustup PATH=/usr/local/cargo/bin:$PATH
-ARG RUST_VERSION=1.98.1
+ARG RUST_VERSION=1.101.0
 RUN curl -sSf https://sh.rustup.rs | CARGO_HOME=/usr/local/cargo sh -s -- -y -q \
       --profile minimal --default-toolchain "$RUST_VERSION" --target aarch64-unknown-linux-gnu
 

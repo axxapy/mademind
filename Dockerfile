@@ -12,15 +12,16 @@
 # Pinned to trixie: must match the runtime glibc (rust:slim floats).
 FROM rust:slim-trixie AS build
 RUN apt-get update -qq \
- && apt-get install -y -qq cmake build-essential pkg-config perl libclang-dev \
+ && apt-get install -y -qq cmake build-essential pkg-config libclang-dev \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
+COPY vendor ./vendor
 COPY src ./src
 RUN cargo build --release --locked
 
 FROM debian:trixie-slim
-# libgomp1/libstdc++6: llama.cpp (OpenMP, C++). OpenSSL is linked in, so
+# libgomp1/libstdc++6: llama.cpp (OpenMP, C++). TLS (rustls) is linked in, so
 # model downloads (Hugging Face, on first use) need only the CA bundle —
 # copied from the build stage rather than installing ca-certificates, which
 # would pull in the openssl packages.

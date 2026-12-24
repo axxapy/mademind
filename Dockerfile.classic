@@ -17,21 +17,21 @@
 # ---------------------------------------------------------------------------
 # stage qmd: install the runtime pieces (build toolchain stays here)
 # ---------------------------------------------------------------------------
-FROM oven/bun:1.4.2-slim AS qmd
+FROM oven/bun:1.5.0-slim AS qmd
 
 # better-sqlite3 has no prebuild and compiles via node-gyp.
 RUN apt-get update -qq \
  && apt-get install -y -qq python3 make g++ \
  && rm -rf /var/lib/apt/lists/*
 
-# Bun 1.4 blocks dependency lifecycle scripts by default; trust the ones qmd
+# Bun blocks dependency lifecycle scripts by default; trust the ones qmd
 # needs (native postinstalls) and reinstall so bins link.
 #
 # node-llama-cpp ships prebuilt llama.cpp for several platforms; keep only the
 # CPU build for the image's architecture unless GPU is wanted
 # (--build-arg PRUNE_LLAMA_PREBUILTS=0). The test fails the build if it's missing.
 # The Bun install cache and node-gyp cache are throwaway; drop them.
-ARG QMD_VERSION=2.8.3
+ARG QMD_VERSION=2.9.0
 ARG PRUNE_LLAMA_PREBUILTS=1
 ARG TARGETARCH
 RUN bun install -g @tobilu/qmd@${QMD_VERSION} \
@@ -46,7 +46,7 @@ RUN bun install -g @tobilu/qmd@${QMD_VERSION} \
     fi \
  && rm -rf /root/.bun/install/cache /root/.cache/node-gyp
 
-# Patch (qmd 2.8.3): disable the 5-min idle model dispose. On CPU a cold
+# Patch (qmd 2.9.0): disable the 5-min idle model dispose. On CPU a cold
 # reload takes ~4 min; keeping models resident in RAM (~3-4GB) is cheaper
 # than the wait. inactivityTimeoutMs=0 disables the unload (code checks
 # `> 0`). The grep fails the build if the pattern moved after a version bump.
@@ -61,13 +61,15 @@ RUN sed -i 's/inactivityTimeoutMs: 5 \* 60 \* 1000,/inactivityTimeoutMs: 0, \/\/
 FROM rust:slim-trixie AS manager
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
+# Workspace members: cargo reads their manifests even when they are not built.
+COPY vendor ./vendor
 COPY src ./src
 RUN cargo build --release --locked --no-default-features
 
 # ---------------------------------------------------------------------------
 # final
 # ---------------------------------------------------------------------------
-FROM oven/bun:1.4.2-slim
+FROM oven/bun:1.5.0-slim
 
 COPY --from=qmd /root/.bun /root/.bun
 COPY --from=manager /build/target/release/mademind /usr/local/bin/mademind
