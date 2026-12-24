@@ -124,26 +124,37 @@ function annotate(msg: any) {
   return msg;
 }
 
-// stdin chunks don't align with lines: keep the trailing partial line.
+function handle(line: string) {
+  if (!line.trim()) return;
+  let msg: any;
+  try {
+    msg = JSON.parse(line);
+  } catch {
+    emit({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } });
+    return;
+  }
+  // Includes batches, which MCP dropped.
+  if (typeof msg !== "object" || msg === null || Array.isArray(msg)) {
+    emit({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request" } });
+    return;
+  }
+  // Responses from the client (no method) have nothing to forward.
+  if (!msg.method) return;
+  defaultRerankOff(msg);
+  post(msg);
+}
+
+// stdin chunks align neither with lines nor with characters: keep the
+// trailing partial line, and let the decoder keep a partial character.
+const decoder = new TextDecoder();
 let buffered = "";
 process.stdin.on("data", (buf: Buffer) => {
-  const lines = (buffered + buf.toString()).split("\n");
+  const lines = (buffered + decoder.decode(buf, { stream: true })).split("\n");
   buffered = lines.pop() ?? "";
-  for (const line of lines) {
-    if (!line.trim()) continue;
-    let msg: any;
-    try {
-      msg = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    // Responses from the client (no method) have nothing to forward.
-    if (!msg.method) continue;
-    defaultRerankOff(msg);
-    post(msg);
-  }
+  lines.forEach(handle);
 });
 process.stdin.on("end", () => {
   stdinEnded = true;
+  handle(buffered + decoder.decode()); // a last line without a newline
   if (pending === 0) process.exit(0);
 });
