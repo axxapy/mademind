@@ -66,6 +66,11 @@ const METRIC_FAMILIES: &[(&str, &str, &str)] = &[
         "Documents embedded.",
     ),
     (
+        "mademind_embed_errors_total",
+        "counter",
+        "Chunks an embed cycle could not embed.",
+    ),
+    (
         "mademind_auth_rejections_total",
         "counter",
         "Requests rejected by the auth layer, by HTTP code.",

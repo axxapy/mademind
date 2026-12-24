@@ -48,7 +48,7 @@ Known gap: readiness only checks that the port accepts connections, so another p
 
 - **Watcher:** watches every collection path recursively. These arm a debounce: a file that some collection indexes (its `pattern`, `ignore` and the built-in excludes, as for `/file`, §4.2) is created, changed, renamed or removed, or one with an extension from `[watcher] extensions` (an addition, case-insensitive) that isn't in an excluded directory; a directory that can hold such files appears, is renamed, moved or removed; the system reports that events were lost, or a watch error. After `debounce_ms` without further events, one update runs. Events during an update queue up and trigger the next one. One update also runs at startup. A collection path that is missing, or is replaced by another directory, is noticed within 5 s and then watched and indexed.
 - **Rescan:** with `[watcher] rescan_minutes` > 0, an update also runs on that timer, for mounts that deliver no file events (Docker/Podman on macOS). Updates never overlap.
-- **Embed:** after `boot_delay_seconds`, then every `interval_minutes`, embeds documents that need it (incremental; `force = true` re-embeds everything). `collections` limits it; empty means all.
+- **Embed:** after `boot_delay_seconds`, then every `interval_minutes` (at least 1), embeds documents that need it (incremental; `force = true` re-embeds everything). `collections` limits it; empty means all. After a run that failed or left chunks unembedded, the pause doubles with every further one, up to 2 h (or `interval_minutes` if that is longer), and returns to normal after a clean run.
 - **Freshness:** keyword search follows a save within roughly debounce + update time; semantic search within one embed interval.
 
 ## 4. HTTP API
@@ -175,10 +175,13 @@ A request let in without a signature (its rule has `required = false`, or auth i
 | `mademind_embed_last_success_timestamp_seconds`  | gauge   |                     |
 | `mademind_embed_chunks_total`                    | counter |                     |
 | `mademind_embed_documents_total`                 | counter |                     |
+| `mademind_embed_errors_total`                    | counter |                     |
 | `mademind_mcp_ready`                             | gauge   | (external)          |
 | `mademind_mcp_spawns_total`                      | counter | (external)          |
 
 `path` labels longer than 64 characters or with unusual characters become `<other>`.
+
+`mademind_embed_cycles_total` has `result` `ok`, `partial` (some chunks could not be embedded; `mademind_embed_errors_total` counts them) or `failed`; only `ok` moves the last-success timestamp.
 
 ## 8. Clients
 

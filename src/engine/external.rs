@@ -97,6 +97,7 @@ impl External {
         Ok(EmbedStats {
             chunks: counts.map(|c| c.0),
             docs: counts.map(|c| c.1),
+            errors: parse_embed_errors(&text),
             summary: tail,
         })
     }
@@ -194,6 +195,19 @@ fn parse_embed_summary(text: &str) -> Option<(u64, u64)> {
         }
     }
     best
+}
+
+/// The count in "⚠ 1,234 chunks still failed after retries" (older qmd: "⚠ 5
+/// chunks failed"); 0 without such a line.
+fn parse_embed_errors(text: &str) -> u64 {
+    let toks: Vec<&str> = text.split_whitespace().collect();
+    let failed = toks.windows(4).rev().find(|w| {
+        w[1] == "chunks" && (w[2].starts_with("failed") || w[2..] == ["still", "failed"])
+    });
+    failed.map_or(0, |w| {
+        let digits: String = w[0].chars().filter(char::is_ascii_digit).collect();
+        digits.parse().unwrap_or(1)
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -437,6 +451,18 @@ mod tests {
             None
         );
         assert_eq!(parse_embed_summary("Embedded nothing"), None);
+    }
+
+    #[test]
+    fn parse_embed_errors_reads_the_warning() {
+        let done = "✓ Done! Embedded 5 chunks from 3 documents in 5s\n";
+        assert_eq!(parse_embed_errors(done), 0);
+        let warn = format!("{done}⚠ 1,234 chunks still failed after retries\n  a.md#0");
+        assert_eq!(parse_embed_errors(&warn), 1234);
+        assert_eq!(
+            parse_embed_errors(&format!("{done}⚠ 5 chunks failed\n x")),
+            5
+        );
     }
 
     #[tokio::test]

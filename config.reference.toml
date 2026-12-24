@@ -90,6 +90,7 @@ rescan_minutes = 0
 
 [embed]
 enabled = true
+# At least 1. After runs with errors the pause doubles, up to 2 hours.
 interval_minutes = 10
 boot_delay_seconds = 60
 # true = drop and re-embed everything every cycle.

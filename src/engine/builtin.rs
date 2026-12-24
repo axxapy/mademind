@@ -244,6 +244,7 @@ impl Builtin {
         Ok(EmbedStats {
             chunks: Some(r.chunks_embedded as u64),
             docs: Some(r.docs_processed as u64),
+            errors: r.errors as u64,
             summary: format!(
                 "{} chunk(s) from {} document(s), {} error(s)",
                 r.chunks_embedded, r.docs_processed, r.errors
