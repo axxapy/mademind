@@ -8,7 +8,7 @@
 //! reads "rqmd index". The `qmd://` URI scheme is kept (structural).
 
 use rmcp::ErrorData as McpError;
-use rmcp::model::{CallToolResult, Content, ReadResourceResult, ResourceContents};
+use rmcp::model::{CallToolResult, ContentBlock, ReadResourceResult, ResourceContents};
 use rmcp::model::{JsonObject, object};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -412,7 +412,7 @@ pub async fn handle_query(store: &RqmdStore, args: Value) -> Result<CallToolResu
     let items = run_query(store, &args).await?;
     let text = format_search_summary(&items, &primary);
     let structured = json!({ "results": items });
-    let mut result = CallToolResult::success(vec![Content::text(text)]);
+    let mut result = CallToolResult::success(vec![ContentBlock::text(text)]);
     result.structured_content = Some(structured);
     Ok(result)
 }
@@ -471,7 +471,7 @@ pub async fn handle_get(store: &RqmdStore, args: Value) -> Result<CallToolResult
                         .join("\n"),
                 );
             }
-            return Ok(CallToolResult::error(vec![Content::text(msg)]));
+            return Ok(CallToolResult::error(vec![ContentBlock::text(msg)]));
         }
     };
 
@@ -496,7 +496,7 @@ pub async fn handle_get(store: &RqmdStore, args: Value) -> Result<CallToolResult
     // covered at the function level by rqmd-core's `store_lookup` tests.
     let uri = format!("qmd://{}", encode_qmd_path(&found.display_path));
     let rc = ResourceContents::text(text, uri).with_mime_type("text/markdown");
-    Ok(CallToolResult::success(vec![Content::resource(rc)]))
+    Ok(CallToolResult::success(vec![ContentBlock::resource(rc)]))
 }
 
 // ============================================================================
@@ -513,15 +513,15 @@ pub async fn handle_multi_get(store: &RqmdStore, args: Value) -> Result<CallTool
         .map_err(|e| McpError::internal_error(e.to_string(), None))?;
 
     if bundle.docs.is_empty() && bundle.errors.is_empty() {
-        return Ok(CallToolResult::error(vec![Content::text(format!(
+        return Ok(CallToolResult::error(vec![ContentBlock::text(format!(
             "No files matched pattern: {}",
             args.pattern
         ))]));
     }
 
-    let mut content: Vec<Content> = Vec::new();
+    let mut content: Vec<ContentBlock> = Vec::new();
     if !bundle.errors.is_empty() {
-        content.push(Content::text(format!(
+        content.push(ContentBlock::text(format!(
             "Errors:\n{}",
             bundle.errors.join("\n")
         )));
@@ -534,7 +534,7 @@ pub async fn handle_multi_get(store: &RqmdStore, args: Value) -> Result<CallTool
                 skip_reason,
                 ..
             } => {
-                content.push(Content::text(format!(
+                content.push(ContentBlock::text(format!(
                     "[SKIPPED: {display_path} - {skip_reason}. Use 'get' with file=\"{display_path}\" to retrieve.]"
                 )));
             }
@@ -557,7 +557,7 @@ pub async fn handle_multi_get(store: &RqmdStore, args: Value) -> Result<CallTool
                 }
                 let uri = format!("qmd://{}", encode_qmd_path(&d.display_path));
                 let rc = ResourceContents::text(text, uri).with_mime_type("text/markdown");
-                content.push(Content::resource(rc));
+                content.push(ContentBlock::resource(rc));
             }
         }
     }
@@ -576,7 +576,7 @@ pub async fn handle_status(store: &RqmdStore) -> Result<CallToolResult, McpError
     let text = format_status_summary(&status);
     let structured = serde_json::to_value(StatusResultDto::from_status(&status))
         .map_err(|e| McpError::internal_error(e.to_string(), None))?;
-    let mut result = CallToolResult::success(vec![Content::text(text)]);
+    let mut result = CallToolResult::success(vec![ContentBlock::text(text)]);
     result.structured_content = Some(structured);
     Ok(result)
 }

@@ -1,12 +1,13 @@
 [package]
 name        = "rqmd-core"
 description = "rqmd: search engine core (store, db, chunking, collections, LLM integration)"
-version.workspace      = true
-edition.workspace      = true
-license.workspace      = true
-authors.workspace      = true
-repository.workspace   = true
-homepage.workspace     = true
+version     = "0.2.1"
+edition     = "2024"
+license     = "MIT"
+authors     = ["Akira Ishino <akira@lumilab.jp>"]
+repository  = "https://github.com/stn/rqmd"
+homepage    = "https://github.com/stn/rqmd"
+publish     = false
 readme      = "README.md"
 keywords    = ["search", "markdown", "embeddings", "semantic-search", "sqlite"]
 categories  = ["text-processing", "database"]
@@ -15,75 +16,83 @@ categories  = ["text-processing", "database"]
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
-serde        = { workspace = true }
-serde_norway = "0.9"
-indexmap     = { workspace = true }
-thiserror    = { workspace = true }
-rusqlite     = { workspace = true }
-sqlite-vec   = { workspace = true }
-sha2         = "0.10"
-regex        = "1"
+serde        = { version = "1.0.230", features = ["derive"] }
+serde_norway = "0.9.42"
+indexmap     = { version = "2.15.0", features = ["serde"] }
+thiserror    = "2.0.24"
+rusqlite     = { version = "0.44.0", features = ["bundled", "load_extension"] }
+sqlite-vec   = "0.1.9"
+sha2         = "0.11.3"
+regex        = "1.13.2"
 # Unicode general-category lookup (unicode-rs). Used by `store::schema`'s
 # `sanitize_fts5_term` to match TS `\p{L}` / `\p{N}` exactly — `char::
 # is_alphanumeric()` is broader (it includes `Other_Alphabetic` combining
 # marks) and would diverge from the TS content filter.
-unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
-ignore       = "0.4"
-globset      = "0.4"
+unicode-properties = { version = "0.1.5", default-features = false, features = ["general-category"] }
+ignore       = "0.4.35"
+globset      = "0.4.22"
 # WHATWG `application/x-www-form-urlencoded` parser — matches JS
 # `URLSearchParams` semantics for the `?index=` query in `store::virtual_path`.
-form_urlencoded = "1.2"
+form_urlencoded = "1.2.3"
 # `preserve_order` is REQUIRED so `serde_json::Map` keeps insertion order in
 # `store_ops::cache_keys`. Cache-key parity with qmd's `JSON.stringify` (which
 # emits object keys in source order) depends on this — without it, the
 # `serde_json::Map` defaults to BTreeMap and silently reorders keys.
-serde_json   = { version = "1", features = ["preserve_order"] }
-bytemuck     = "1"
+serde_json   = { version = "1.0.157", features = ["preserve_order"] }
+bytemuck     = "1.25.2"
 
 # AST-aware chunking for code files. ABI 互換: 各 grammar クレートは
 # tree-sitter-language ^0.1 経由で host 側 tree-sitter 0.26 とリンクできる。
 # Windows ビルドには MSVC Build Tools (Desktop C++) が必要。
-tree-sitter            = "0.26"
-tree-sitter-typescript = "0.23"
-tree-sitter-javascript = "0.25"
-tree-sitter-python     = "0.25"
-tree-sitter-go         = "0.25"
-tree-sitter-rust       = "0.24"
-streaming-iterator     = "0.1"
+tree-sitter            = "0.27.3"
+tree-sitter-typescript = "0.23.2"
+tree-sitter-javascript = "0.25.0"
+tree-sitter-python     = "0.25.0"
+tree-sitter-go         = "0.25.0"
+tree-sitter-rust       = "0.24.2"
+streaming-iterator     = "0.1.9"
 
 # LLM backend.
 #
-# We rely on the upstream default features (`openmp`, `android-shared-stdcxx`).
-# OpenMP is what gives us CPU parallelism inside llama.cpp during decode; if a
-# future contributor switches to `default-features = false`, they MUST add
-# `features = ["openmp"]` back, or batch embedding becomes single-threaded.
-llama-cpp-2 = "0.1"
+# The upstream default features minus `common`: that one builds llama.cpp's
+# `common/` library, which rqmd doesn't use and which drags in cpp-httplib and
+# the system's OpenSSL. OpenMP is what gives us CPU parallelism inside llama.cpp
+# during decode; without `openmp`, batch embedding becomes single-threaded.
+# Pinned: llama-cpp-2 changes its API in patch releases, and it floats its -sys
+# crate, so both move together, by hand.
+llama-cpp-2 = { version = "=0.1.161", default-features = false, features = ["openmp", "android-shared-stdcxx"] }
+llama-cpp-sys-2 = { version = "=0.1.161", default-features = false }
 
 # HuggingFace model download.
-hf-hub = "0.5"
+hf-hub = { version = "1.0.0", features = ["blocking"] }
 
 # Async runtime — the `llm` module's public `Llm` trait is async, and parallel
 # embed / rerank fan-out uses tokio::sync::oneshot to bridge the dedicated FFI
 # worker threads back to the async caller.
-tokio       = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
-tokio-util  = "0.7"
-async-trait = "0.1"
-futures     = "0.3"
+tokio       = { version = "1.55.0", features = ["rt-multi-thread", "sync", "time", "macros"] }
+tokio-util  = "0.7.20"
+async-trait = "0.1.92"
+futures     = "0.3.34"
 
 # Lock-free singleton + model/pool slots without holding a std::sync::Mutex
 # across an .await (clippy::await_holding_lock would reject that).
-arc-swap = "1"
+arc-swap = "1.9.5"
 
-dirs    = "6"
-tracing = "0.1"
+dirs    = "7.0.0"
+tracing = "0.1.45"
 
 [dev-dependencies]
-serial_test = "3"
-tempfile    = { workspace = true }
-anyhow      = "1"
+serial_test = "4.0.1"
+tempfile    = "3.27.0"
+anyhow      = "1.0.105"
 
 [features]
 default = []
 metal   = ["llama-cpp-2/metal"]
 cuda    = ["llama-cpp-2/cuda"]
 vulkan  = ["llama-cpp-2/vulkan"]
+
+# Vendored code: not held to this repo's clippy, which gains lints with every
+# toolchain release.
+[lints.clippy]
+all = "allow"

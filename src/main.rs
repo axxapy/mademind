@@ -18,6 +18,7 @@ mod engine;
 mod files;
 mod http;
 mod metrics;
+mod tls;
 mod watcher;
 
 use std::net::SocketAddr;

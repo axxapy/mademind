@@ -37,7 +37,7 @@ impl External {
         } else {
             cfg.upstream.trim_end_matches('/').to_string()
         };
-        let builder = reqwest::Client::builder().timeout(timeout);
+        let builder = crate::tls::client_builder().timeout(timeout);
         // reqwest's 30s TCP_USER_TIMEOUT default (a Linux-family socket
         // option) would cut slow CPU queries short; `timeout` is the only cap.
         #[cfg(any(target_os = "android", target_os = "fuchsia", target_os = "linux"))]

@@ -36,7 +36,7 @@ use llama_cpp_2::context::params::{LlamaContextParams, LlamaPoolingType};
 use llama_cpp_2::llama_backend::LlamaBackend;
 use llama_cpp_2::llama_batch::LlamaBatch;
 use llama_cpp_2::model::params::LlamaModelParams;
-use llama_cpp_2::model::{AddBos, LlamaChatMessage, LlamaModel};
+use llama_cpp_2::model::{LlamaChatMessage, LlamaModel};
 use llama_cpp_2::sampling::LlamaSampler;
 use llama_cpp_2::token::data::LlamaTokenData;
 use llama_cpp_2::token::data_array::LlamaTokenDataArray;
@@ -580,7 +580,7 @@ impl Llm for LlamaCpp {
                 LlamaSampler::top_k(20),
                 LlamaSampler::top_p(0.8, 1),
                 LlamaSampler::temp(temperature),
-                LlamaSampler::penalties(64, 1.0, 0.0, 0.5),
+                LlamaSampler::penalties(model.n_vocab(), 64, 1.0, 0.0, 0.5),
                 LlamaSampler::dist(1234),
             ]);
             run_chat_decode(
@@ -689,7 +689,7 @@ impl Llm for LlamaCpp {
                 LlamaSampler::top_k(top_k),
                 LlamaSampler::top_p(top_p, 1),
                 LlamaSampler::temp(temp),
-                LlamaSampler::penalties(64, 1.0, 0.0, 0.5),
+                LlamaSampler::penalties(model.n_vocab(), 64, 1.0, 0.0, 0.5),
                 LlamaSampler::dist(1234),
             ]);
             let mut grammar = LlamaSampler::grammar(&model, prompt::EXPAND_QUERY_GRAMMAR, "root")
@@ -786,11 +786,9 @@ impl Llm for LlamaCpp {
         let model = self.ensure_embed_model().await?;
         let text_owned = text.to_owned();
         let tokens = tokio::task::spawn_blocking(move || {
-            model
-                .str_to_token(&text_owned, AddBos::Always)
-                .map_err(|e| Error::Tokenize(format!("str_to_token: {e}")))
+            model.vocab().tokenize(text_owned.as_bytes(), true, true)
         })
-        .await??;
+        .await?;
         Ok(tokens)
     }
 
@@ -801,20 +799,18 @@ impl Llm for LlamaCpp {
 
         let model = self.ensure_embed_model().await?;
         let tokens_owned: Vec<LlamaToken> = tokens.to_vec();
-        let text = tokio::task::spawn_blocking(move || -> Result<String> {
+        let text = tokio::task::spawn_blocking(move || {
             // Accumulate raw bytes and decode once: per-token string decoding
             // drops multibyte chars that span token boundaries (see the same
             // fix in `run_chat_decode`).
             let mut bytes: Vec<u8> = Vec::new();
+            let vocab = model.vocab();
             for t in tokens_owned {
-                let piece = model
-                    .token_to_piece_bytes(t, 64, false, None)
-                    .map_err(|e| Error::Tokenize(format!("token_to_piece_bytes: {e}")))?;
-                bytes.extend_from_slice(&piece);
+                bytes.extend(vocab.token_to_piece(t, false, None));
             }
-            Ok(String::from_utf8_lossy(&bytes).into_owned())
+            String::from_utf8_lossy(&bytes).into_owned()
         })
-        .await??;
+        .await?;
         Ok(text)
     }
 
@@ -1075,9 +1071,8 @@ fn run_chat_decode(
         .new_context(backend, ctx_params)
         .map_err(|e| Error::Llama(format!("ctx init: {e}")))?;
 
-    let tokens = model
-        .str_to_token(&prompt, AddBos::Never)
-        .map_err(|e| Error::Tokenize(format!("str_to_token: {e}")))?;
+    let vocab = model.vocab();
+    let tokens = vocab.tokenize(prompt.as_bytes(), false, true);
     if tokens.is_empty() {
         return Err(Error::Tokenize("empty prompt tokenization".into()));
     }
@@ -1101,12 +1096,10 @@ fn run_chat_decode(
     let mut output_bytes: Vec<u8> = Vec::new();
     for (n_cur, _) in (batch.n_tokens()..).zip(0..max_new_tokens) {
         let token = sample_token(sampler, grammar.as_deref_mut(), &ctx, batch.n_tokens() - 1)?;
-        if model.is_eog_token(token) {
+        if vocab.is_eog(token) {
             break;
         }
-        let piece = model
-            .token_to_piece_bytes(token, 64, /* special */ false, /* lstrip */ None)
-            .unwrap_or_default();
+        let piece = vocab.token_to_piece(token, /* special */ false, /* lstrip */ None);
         output_bytes.extend_from_slice(&piece);
         batch.clear();
         batch

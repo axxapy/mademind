@@ -11,9 +11,9 @@
 use rmcp::ErrorData as McpError;
 use rmcp::ServerHandler;
 use rmcp::model::{
-    AnnotateAble, CallToolRequestParams, CallToolResult, ListResourceTemplatesResult,
-    ListToolsResult, PaginatedRequestParams, RawResourceTemplate, ReadResourceRequestParams,
-    ReadResourceResult, ServerCapabilities, ServerInfo, Tool, ToolAnnotations,
+    CallToolRequestParams, CallToolResponse, ListResourceTemplatesResult, ListToolsResult,
+    PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResponse, ResourceTemplate,
+    ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
 };
 use rmcp::service::{RequestContext, RoleServer};
 use serde_json::Value;
@@ -94,9 +94,9 @@ impl QmdMcpServer {
 }
 
 impl ServerHandler for QmdMcpServer {
-    fn get_info(&self) -> ServerInfo {
-        // `ServerInfo` is `#[non_exhaustive]`; build from Default and mutate.
-        let mut info = ServerInfo::default();
+    fn get_info(&self) -> ServerConfig {
+        // `ServerConfig` is `#[non_exhaustive]`; build from Default and mutate.
+        let mut info = ServerConfig::default();
         info.capabilities = ServerCapabilities::builder()
             .enable_tools()
             .enable_resources()
@@ -123,9 +123,13 @@ impl ServerHandler for QmdMcpServer {
         &self,
         request: CallToolRequestParams,
         _context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResult, McpError> {
+    ) -> Result<CallToolResponse, McpError> {
         let args = Value::Object(request.arguments.unwrap_or_default());
-        self.handle.call_tool(request.name.to_string(), args).await
+        let result = self
+            .handle
+            .call_tool(request.name.to_string(), args)
+            .await?;
+        Ok(result.into())
     }
 
     async fn list_resource_templates(
@@ -135,13 +139,12 @@ impl ServerHandler for QmdMcpServer {
     ) -> Result<ListResourceTemplatesResult, McpError> {
         // `qmd://{+path}` — `{+path}` is RFC 6570 reserved expansion (slashes
         // preserved). No `list` (documents are discovered via search).
-        let template = RawResourceTemplate::new("qmd://{+path}", "document")
+        let template = ResourceTemplate::new("qmd://{+path}", "document")
             .with_title("RQMD Document")
             .with_description(
                 "A markdown document from your rqmd knowledge base. Use search tools to discover documents.",
             )
-            .with_mime_type("text/markdown")
-            .no_annotation();
+            .with_mime_type("text/markdown");
         Ok(ListResourceTemplatesResult::with_all_items(vec![template]))
     }
 
@@ -149,11 +152,11 @@ impl ServerHandler for QmdMcpServer {
         &self,
         request: ReadResourceRequestParams,
         _context: RequestContext<RoleServer>,
-    ) -> Result<ReadResourceResult, McpError> {
+    ) -> Result<ReadResourceResponse, McpError> {
         let uri = request.uri;
         let path_part = uri.strip_prefix("qmd://").unwrap_or(uri.as_str());
         let decoded = percent_decode(path_part);
-        self.handle.read_resource(decoded, uri).await
+        Ok(self.handle.read_resource(decoded, uri).await?.into())
     }
 }
 

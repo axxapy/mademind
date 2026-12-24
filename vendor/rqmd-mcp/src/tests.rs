@@ -255,7 +255,7 @@ async fn stdio_protocol_roundtrip() {
 
     // --- initialize: server identity is `rqmd` (divergence from qmd's `qmd`) ---
     let info = client.peer_info().expect("peer info");
-    assert_eq!(info.server_info.name, "rqmd");
+    assert_eq!(info.server_info.as_ref().expect("server info").name, "rqmd");
     assert!(
         info.instructions
             .as_deref()
@@ -454,7 +454,7 @@ async fn http_mcp_streamable_roundtrip() {
 
     // --- initialize: server identity is `rqmd` (divergence from qmd's `qmd`) ---
     let info = client.peer_info().expect("peer info");
-    assert_eq!(info.server_info.name, "rqmd");
+    assert_eq!(info.server_info.as_ref().expect("server info").name, "rqmd");
 
     // --- tools/list ⊇ {query, get, multi_get, status} ---
     let tools = client.list_all_tools().await.expect("list tools");

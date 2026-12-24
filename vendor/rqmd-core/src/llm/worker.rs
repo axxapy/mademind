@@ -30,7 +30,7 @@ use futures::future::join_all;
 use llama_cpp_2::context::LlamaContext;
 use llama_cpp_2::context::params::{LlamaContextParams, LlamaPoolingType};
 use llama_cpp_2::llama_batch::LlamaBatch;
-use llama_cpp_2::model::{AddBos, LlamaModel};
+use llama_cpp_2::model::LlamaModel;
 
 use crate::llm::backend;
 use crate::llm::error::{Error, Result};
@@ -220,9 +220,7 @@ fn process_one_embed(
     model: &LlamaModel,
     text: &str,
 ) -> Result<Vec<f32>> {
-    let tokens = model
-        .str_to_token(text, AddBos::Always)
-        .map_err(|e| Error::Tokenize(format!("str_to_token: {e}")))?;
+    let tokens = model.vocab().tokenize(text.as_bytes(), true, true);
     if tokens.is_empty() {
         return Err(Error::Tokenize("empty token sequence".into()));
     }
@@ -347,11 +345,9 @@ fn run_rerank_worker(
 }
 
 fn process_one_rerank(ctx: &mut LlamaContext<'_>, model: &LlamaModel, prompt: &str) -> Result<f32> {
-    // AddBos::Never — the chat-template prompt already brackets with
+    // add_special = false — the chat-template prompt already brackets with
     // <|im_start|> tags (spike #3 finding).
-    let tokens = model
-        .str_to_token(prompt, AddBos::Never)
-        .map_err(|e| Error::Tokenize(format!("str_to_token: {e}")))?;
+    let tokens = model.vocab().tokenize(prompt.as_bytes(), false, true);
     if tokens.is_empty() {
         return Err(Error::Tokenize("empty token sequence".into()));
     }

@@ -25,7 +25,7 @@ Notes are only ever read. The index and models live in a cache directory.
 
 ### 2.1 builtin (default)
 
-rqmd (`rqmd-core` + `rqmd-mcp` 0.2.1) linked into the binary (cargo feature `builtin-engine`, on by default).
+rqmd (`rqmd-core` + `rqmd-mcp` 0.2.1, patched copies in `vendor/`) linked into the binary (cargo feature `builtin-engine`, on by default).
 
 - **Query side:** rqmd-mcp's `QmdMcpServer` owns one store handle on its own worker thread. mademind mounts its MCP service at `/mcp` and re-creates rqmd-mcp's REST routes (`/query`, `/search`, `/health`), since rqmd-mcp keeps its router private. rmcp's Host-header check is disabled; the auth layer is the access control.
 - **Write side:** an `indexer` thread owns a second store handle and runs update and embed jobs one at a time on its own runtime.
@@ -221,4 +221,4 @@ All run on Bun, or Node ≥ 22.6 with `--experimental-strip-types`. Per-machine 
 | `.github/workflows/release.yml` | On `vX.Y.Z` tags: builds seven platforms (no Windows arm64 yet; it runs the x86_64 build) and publishes a GitHub Release with `SHA256SUMS`; builds the image for amd64 + arm64 and the classic image for amd64 and pushes `axxapy/mademind` to Docker Hub (`X.Y.Z`, `X.Y`, `latest`; `-classic` variants and `classic`); then points `Formula/mademind.rb` at the release and pushes that to `master` (newest tag only) |
 | `.github/workflows/ci.yml`      | On pull requests and `master`: fmt, clippy, tests for both feature sets; client and script checks                                                                                                                                                                                                                       |
 
-`llama-cpp-2` and `llama-cpp-sys-2` are pinned to `=0.1.146`, the version rqmd-core 0.2.1 builds against. On Linux, OpenSSL is compiled in (`vendored`), used by rqmd's model downloader.
+`rqmd-core` and `rqmd-mcp` are built from `vendor/` (why, and what differs from upstream: `vendor/README.md`). `llama-cpp-2` and `llama-cpp-sys-2` are pinned exactly there, because their API changes in patch releases. TLS is rustls everywhere; nothing links OpenSSL. mademind's own HTTP client trusts the bundled Mozilla roots, rqmd's model downloader the system's CA store.

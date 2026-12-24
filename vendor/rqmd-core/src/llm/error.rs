@@ -87,7 +87,7 @@ pub enum Error {
     #[error("chat template error: {0}")]
     ChatTemplate(String),
 
-    /// `str_to_token` / `token_to_piece` / `detokenize` failed.
+    /// Tokenization produced nothing to decode.
     #[error("tokenization error: {0}")]
     Tokenize(String),
 

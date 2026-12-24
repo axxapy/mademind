@@ -1,18 +1,19 @@
 [package]
 name        = "rqmd-mcp"
 description = "rqmd: MCP (Model Context Protocol) server library, launched via `rqmd mcp`"
-version.workspace      = true
-edition.workspace      = true
-license.workspace      = true
-authors.workspace      = true
-repository.workspace   = true
-homepage.workspace     = true
+version     = "0.2.1"
+edition     = "2024"
+license     = "MIT"
+authors     = ["Akira Ishino <akira@lumilab.jp>"]
+repository  = "https://github.com/stn/rqmd"
+homepage    = "https://github.com/stn/rqmd"
+publish     = false
 readme      = "README.md"
 keywords    = ["mcp", "search", "markdown", "server", "rag"]
 categories  = ["network-programming", "web-programming::http-server"]
 
 [dependencies]
-rqmd-core = { workspace = true }
+rqmd-core = { path = "../rqmd-core", version = "0.2.1" }
 
 # Official MCP Rust SDK — analog of qmd's `@modelcontextprotocol/sdk`. We use a
 # manual `ServerHandler` (no `schemars`) so tool input schemas, descriptions,
@@ -21,7 +22,7 @@ rqmd-core = { workspace = true }
 #   transport-io                            — stdio() transport (default mode)
 #   transport-streamable-http-server[-session] — HTTP /mcp + LocalSessionManager
 #   tower                                   — mount the HTTP service in axum
-rmcp = { version = "1.7", default-features = false, features = [
+rmcp = { version = "3.17.0", default-features = false, features = [
     "server",
     "transport-io",
     "transport-streamable-http-server",
@@ -31,19 +32,19 @@ rmcp = { version = "1.7", default-features = false, features = [
 
 # HTTP router hosting rmcp's StreamableHttpService at /mcp plus the non-MCP REST
 # endpoints (/health, /query, /search) that server.ts also serves.
-axum = "0.8"
+axum = "0.8.9"
 
-serde      = { workspace = true }
+serde      = { version = "1.0.230", features = ["derive"] }
 # `preserve_order` keeps structuredContent / REST JSON key order stable, matching
 # the rest of rqmd (rqmd-core also pins this).
-serde_json = { version = "1", features = ["preserve_order"] }
-anyhow     = "1"
-tracing    = "0.1"
+serde_json = { version = "1.0.157", features = ["preserve_order"] }
+anyhow     = "1.0.105"
+tracing    = "0.1.45"
 
 # Async runtime: the rmcp server + axum both run on tokio. `net`/`signal` are for
 # the HTTP listener and graceful shutdown; `sync` for the store-worker channels;
 # `rt` (current-thread) + `time` for the dedicated store-worker runtime.
-tokio = { version = "1", features = [
+tokio = { version = "1.55.0", features = [
     "rt-multi-thread",
     "macros",
     "net",
@@ -60,13 +61,18 @@ tokio = { version = "1", features = [
 # for `StreamableHttpClientTransport::from_uri` (the bare
 # `transport-streamable-http-client` only exposes bring-your-own-client ctors).
 # `client` pulls in the client half; `tempfile` seeds a throwaway index.
-rmcp     = { version = "1.7", default-features = false, features = [
+rmcp     = { version = "3.17.0", default-features = false, features = [
     "client",
     "transport-io",
     "transport-streamable-http-client-reqwest",
 ] }
-tempfile = { workspace = true }
-tokio    = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }
+tempfile = "3.27.0"
+tokio    = { version = "1.55.0", features = ["rt-multi-thread", "macros", "net", "io-util", "time"] }
 # HTTP layer is tested in-process via `ServiceExt::oneshot` on the axum Router —
 # no sockets, no TLS/OpenSSL. `tower` "util" provides `oneshot`.
-tower    = { version = "0.5", features = ["util"] }
+tower    = { version = "0.5.3", features = ["util"] }
+
+# Vendored code: not held to this repo's clippy, which gains lints with every
+# toolchain release.
+[lints.clippy]
+all = "allow"

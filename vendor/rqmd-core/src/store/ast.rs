@@ -287,7 +287,7 @@ pub fn get_ast_break_points(content: &str, filepath: &str) -> Vec<BreakPoint> {
     // pos → BreakPoint (highest score wins) — TS uses Map<number, BreakPoint>.
     let mut seen: BTreeMap<usize, BreakPoint> = BTreeMap::new();
     while let Some(m) = matches.next() {
-        for cap in m.captures {
+        for cap in m.captures() {
             let pos = cap.node.start_byte();
             // graceful: don't panic if capture_names is shorter than expected.
             let name = capture_names.get(cap.index as usize).copied().unwrap_or("");

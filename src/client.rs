@@ -244,7 +244,7 @@ impl Client {
         Ok(Client {
             cfg,
             key,
-            http: reqwest::Client::new(),
+            http: crate::tls::client_builder().build()?,
             rt,
         })
     }

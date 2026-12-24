@@ -29,7 +29,7 @@ pub const QWEN3_RERANKER_INSTRUCT: &str =
     "Given a web search query, retrieve relevant passages that answer the query";
 
 /// Build the Qwen3-Reranker chat-formatted prompt for one (query, doc)
-/// pair, ready for tokenization with `AddBos::Never` (the chat template
+/// pair, ready for tokenization with `add_special = false` (the chat template
 /// brackets already include the equivalent of BOS).
 ///
 /// See `the original tobi/qmd spike_03_rerank (since removed)` for the measurement

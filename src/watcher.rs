@@ -6,7 +6,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use notify::{EventKind, Watcher};
+use notify::{EventKind, EventKindMask, Watcher};
 
 use crate::metrics::metric_add;
 
@@ -80,13 +80,17 @@ pub fn run_watcher(
 ) {
     let (tx, rx) = mpsc::channel::<PathBuf>();
     let exts_w = exts.clone();
-    let mut watcher = match notify::recommended_watcher(move |res| on_fs_event(res, &exts_w, &tx)) {
-        Ok(w) => w,
-        Err(e) => {
-            eprintln!("mademind: watcher init failed: {e}");
-            return;
-        }
-    };
+    // Creates, changes and removes only: by default notify also subscribes to
+    // file opens, which every index run causes for each file it reads.
+    let config = notify::Config::default().with_event_kinds(EventKindMask::CORE);
+    let mut watcher =
+        match notify::RecommendedWatcher::new(move |res| on_fs_event(res, &exts_w, &tx), config) {
+            Ok(w) => w,
+            Err(e) => {
+                eprintln!("mademind: watcher init failed: {e}");
+                return;
+            }
+        };
     for root in roots {
         if !root.exists() {
             eprintln!("mademind: root {root:?} does not exist, skipping");

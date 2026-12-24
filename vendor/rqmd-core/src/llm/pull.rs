@@ -11,16 +11,17 @@
 //!   is more robust but not on-disk-compatible with old qmd installs.
 //!   `pull_models(refresh=true)` invalidates the snapshot by removing
 //!   the per-repo directory.
-//! * This module is sync. `hf-hub::api::sync` uses `ureq` under the
-//!   hood. PR2's async `Llm` implementation wraps `pull_models` in
-//!   `tokio::task::spawn_blocking`.
+//! * This module is sync. `hf-hub`'s blocking client runs its async one on
+//!   a thread of its own. PR2's async `Llm` implementation wraps
+//!   `pull_models` in `tokio::task::spawn_blocking`.
 
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use hf_hub::api::sync::{Api, ApiBuilder};
-use hf_hub::{Cache, Repo, RepoType};
+use hf_hub::progress::{DownloadEvent, ProgressEvent, ProgressHandler};
+use hf_hub::{HFClient, HFClientSync, split_id};
 
 use crate::llm::config::default_model_cache_dir;
 use crate::llm::error::{Error, Result};
@@ -149,24 +150,100 @@ pub fn pull_models(models: &[String], options: &PullOptions) -> Result<Vec<PullR
         source: e,
     })?;
 
-    let api = ApiBuilder::new()
-        .with_cache_dir(cache_dir.clone())
-        .with_progress(true)
-        .build()
-        .map_err(|e| Error::HfApi(e.to_string()))?;
-
     let mut results = Vec::with_capacity(models.len());
     for model_uri in models {
-        results.push(pull_one(&api, &cache_dir, model_uri, options.refresh)?);
+        results.push(pull_one(&cache_dir, model_uri, options.refresh)?);
     }
     Ok(results)
 }
 
-fn pull_one(api: &Api, cache_dir: &Path, model_uri: &str, refresh: bool) -> Result<PullResult> {
+/// `<cache>/models--<org>--<repo>`, the layout every Hugging Face client uses.
+fn repo_dir(cache_dir: &Path, repo: &str) -> PathBuf {
+    cache_dir.join(format!("models--{}", repo.replace('/', "--")))
+}
+
+/// The cached snapshot of `hf_ref`, if there is one. Never touches the network.
+fn cached_path(cache_dir: &Path, hf_ref: &HfRef) -> Option<PathBuf> {
+    let dir = repo_dir(cache_dir, &hf_ref.repo);
+    let commit = fs::read_to_string(dir.join("refs").join("main")).ok()?;
+    let path = dir.join("snapshots").join(commit.trim()).join(&hf_ref.file);
+    path.exists().then_some(path)
+}
+
+fn client(cache_dir: &Path) -> Result<HFClientSync> {
+    let mut builder = HFClient::builder().cache_dir(cache_dir);
+    // A token file next to the model cache wins over hf-hub's own lookup
+    // (HF_TOKEN, then $HF_HOME/token).
+    if let Some(token) = cache_dir
+        .parent()
+        .and_then(|d| fs::read_to_string(d.join("token")).ok())
+        .map(|t| t.trim().to_owned())
+        .filter(|t| !t.is_empty())
+    {
+        builder = builder.token(token);
+    }
+    builder
+        .build_sync()
+        .map_err(|e| Error::HfApi(e.to_string()))
+}
+
+/// Reports a download on stderr, one line per 10 %.
+struct StderrProgress {
+    file: String,
+    total: AtomicU64,
+    next: AtomicU64,
+}
+
+impl StderrProgress {
+    fn new(file: &str) -> Self {
+        Self {
+            file: file.to_owned(),
+            total: AtomicU64::new(0),
+            next: AtomicU64::new(10),
+        }
+    }
+
+    fn at(&self, done: u64) {
+        let total = self.total.load(Ordering::Relaxed);
+        if total == 0 {
+            return;
+        }
+        let percent = done.min(total) * 100 / total;
+        let next = self.next.load(Ordering::Relaxed);
+        if percent >= next {
+            self.next.store(percent / 10 * 10 + 10, Ordering::Relaxed);
+            eprintln!("downloading {}: {percent}%", self.file);
+        }
+    }
+}
+
+impl ProgressHandler for StderrProgress {
+    fn on_progress(&self, event: &ProgressEvent) {
+        let ProgressEvent::Download(event) = event else {
+            return;
+        };
+        match event {
+            DownloadEvent::Start { total_bytes, .. } => {
+                self.total.store(*total_bytes, Ordering::Relaxed);
+                eprintln!("downloading {} ({} MB)", self.file, total_bytes / 1_000_000);
+            }
+            DownloadEvent::Progress { files } => {
+                if let Some(f) = files.last() {
+                    self.at(f.bytes_completed);
+                }
+            }
+            DownloadEvent::AggregateProgress {
+                bytes_completed, ..
+            } => self.at(*bytes_completed),
+            DownloadEvent::Complete => {}
+        }
+    }
+}
+
+fn pull_one(cache_dir: &Path, model_uri: &str, refresh: bool) -> Result<PullResult> {
     let (path, refreshed) = match parse_hf_uri(model_uri) {
         Some(hf_ref) => {
-            let repo = Repo::new(hf_ref.repo.clone(), RepoType::Model);
-            let repo_dir = cache_dir.join(repo.folder_name());
+            let repo_dir = repo_dir(cache_dir, &hf_ref.repo);
 
             // Only count as "refreshed" if there was an actual cached
             // snapshot to invalidate. An empty `models--org--repo` dir
@@ -187,10 +264,20 @@ fn pull_one(api: &Api, cache_dir: &Path, model_uri: &str, refresh: bool) -> Resu
                 did_refresh = had_snapshots;
             }
 
-            let path = api
-                .model(hf_ref.repo.clone())
-                .get(&hf_ref.file)
-                .map_err(|e| Error::HfApi(format!("{model_uri}: {e}")))?;
+            // A cached model is used as is: no request to check for updates.
+            let path = match cached_path(cache_dir, &hf_ref) {
+                Some(path) => path,
+                None => {
+                    let (owner, name) = split_id(&hf_ref.repo);
+                    client(cache_dir)?
+                        .model(owner, name)
+                        .download_file()
+                        .filename(hf_ref.file.clone())
+                        .progress(StderrProgress::new(&hf_ref.file))
+                        .send()
+                        .map_err(|e| Error::HfApi(format!("{model_uri}: {e}")))?
+                }
+            };
             (path, did_refresh)
         }
         None => {
@@ -383,7 +470,7 @@ pub struct CachedModelInspection {
 /// Resolve a model URI to its cached file **without downloading** and inspect
 /// it. Port of qmd `findCachedModelInspection`, adapted to rqmd's hf-hub
 /// SHA-keyed snapshot cache layout (vs qmd's flat-dir fuzzy match): `hf:` URIs
-/// are resolved via [`Cache::get`] (returns `None` when not cached, never
+/// are resolved via [`cached_path`] (returns `None` when not cached, never
 /// fetches); plain paths are inspected directly.
 pub fn inspect_cached_model(model: &str) -> CachedModelInspection {
     let mut invalid = Vec::new();
@@ -395,8 +482,7 @@ pub fn inspect_cached_model(model: &str) -> CachedModelInspection {
                 invalid,
             };
         };
-        let cache = Cache::new(cache_dir);
-        match cache.model(hf.repo).get(&hf.file) {
+        match cached_path(&cache_dir, &hf) {
             Some(path) => {
                 let inspection = inspect_gguf_file(&path);
                 if inspection.valid() {
@@ -453,6 +539,29 @@ mod tests {
         f.write_all(bytes).unwrap();
         f.flush().unwrap();
         f
+    }
+
+    #[test]
+    fn cached_path_finds_a_model_downloaded_earlier() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hf_ref = parse_hf_uri("hf:org/repo-GGUF/sub/model.gguf").unwrap();
+        assert_eq!(cached_path(tmp.path(), &hf_ref), None);
+
+        let repo = tmp.path().join("models--org--repo-GGUF");
+        let file = repo.join("snapshots/abc123/sub/model.gguf");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, b"GGUF").unwrap();
+        fs::create_dir_all(repo.join("refs")).unwrap();
+        fs::write(repo.join("refs/main"), "abc123").unwrap();
+        assert_eq!(cached_path(tmp.path(), &hf_ref), Some(file.clone()));
+
+        // pull_models takes it from there, without a client or a request.
+        let options = PullOptions {
+            cache_dir: Some(tmp.path().to_owned()),
+            ..PullOptions::default()
+        };
+        let uri = "hf:org/repo-GGUF/sub/model.gguf".to_owned();
+        assert_eq!(pull_models(&[uri], &options).unwrap()[0].path, file);
     }
 
     #[test]
