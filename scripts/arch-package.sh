@@ -19,7 +19,7 @@ docker run --rm \
   -e COMMIT="$(git rev-parse HEAD)" -e CUDA_ARCHS="${CUDA_ARCHS:-89}" \
   archlinux:base-devel bash -euo pipefail -c '
     # build deps only: --nodeps below skips the runtime nvidia-utils (driver)
-    pacman -Syu --noconfirm --needed cuda gcc15 cmake clang git rust >/dev/null
+    pacman -Syu --noconfirm --needed cuda cmake clang git rust >/dev/null
     useradd -m builder
     # the recipe only, not leftovers of a local makepkg run (src/, pkg/, clone)
     mkdir /home/builder/pkg

@@ -13,7 +13,7 @@ arch=(x86_64)
 url='https://github.com/axxapy/mademind'
 license=(AGPL-3.0-only)
 depends=(gcc-libs glibc nvidia-utils)
-makedepends=(cargo clang cmake cuda gcc15 git)
+makedepends=(cargo clang cmake cuda git)
 provides=(mademind)
 conflicts=(mademind)
 options=(!lto !debug)
@@ -35,9 +35,10 @@ prepare() {
 
 build() {
   cd mademind
-  export PATH="/opt/cuda/bin:$PATH"
-  # nvcc lags the newest GCC; the cuda package names the supported one.
-  export NVCC_CCBIN=/usr/bin/g++-15 CUDAHOSTCXX=/usr/bin/g++-15
+  # nvcc can lag the newest GCC; the cuda package names the one it takes in
+  # NVCC_CCBIN (if that is a gccNN package again, add it to makedepends).
+  source /etc/profile.d/cuda.sh
+  export PATH="/opt/cuda/bin:$PATH" CUDAHOSTCXX="$NVCC_CCBIN"
   export CMAKE_CUDA_ARCHITECTURES="$_cuda_archs"
   export CARGO_TARGET_DIR=target
   cargo build --frozen --release --features cuda
