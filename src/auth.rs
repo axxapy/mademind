@@ -59,17 +59,8 @@ impl AuthState {
             .find(|r| r.ips.iter().any(|ip| ip_in_cidr(src, ip)))
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn verify(
-        &self,
-        client: &str,
-        ts: &str,
-        sig: &str,
-        method: &str,
-        url: &str,
-        body: &[u8],
-        now: i64,
-    ) -> Result<(), AuthError> {
+    /// Everything about a signature that can be judged without the body.
+    fn claim(&self, client: &str, ts: &str, sig: &str, now: i64) -> Result<Claim<'_>, AuthError> {
         let key = self.keys.get(client).ok_or(AuthError::UnknownClient)?;
         if !ts.bytes().all(|b| b.is_ascii_digit()) || ts.len() > 20 {
             return Err(AuthError::BadTimestamp);
@@ -79,23 +70,65 @@ impl AuthState {
         if dt < -self.tolerance || dt > self.tolerance {
             return Err(AuthError::Expired);
         }
-        let message = signing_message(client, ts, method, url, body);
-        let sig_bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, sig)
+        let sig = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, sig)
             .map_err(|_| AuthError::BadSignature)?;
-        let sig = ed25519_dalek::Signature::from_slice(&sig_bytes)
-            .map_err(|_| AuthError::BadSignature)?;
-        key.verify_strict(message.as_bytes(), &sig)
+        let sig =
+            ed25519_dalek::Signature::from_slice(&sig).map_err(|_| AuthError::BadSignature)?;
+        Ok(Claim {
+            auth: self,
+            key,
+            client: client.to_string(),
+            ts,
+            sig,
+        })
+    }
+}
+
+/// A plausible signature, still to be checked against the whole request.
+#[derive(Debug)]
+pub struct Claim<'a> {
+    auth: &'a AuthState,
+    key: &'a ed25519_dalek::VerifyingKey,
+    client: String,
+    ts: i64,
+    sig: ed25519_dalek::Signature,
+}
+
+impl Claim<'_> {
+    fn check(&self, method: &str, url: &str, body: &[u8], now: i64) -> Result<(), AuthError> {
+        let message = signing_message(&self.client, self.ts, method, url, body);
+        self.key
+            .verify_strict(message.as_bytes(), &self.sig)
             .map_err(|_| AuthError::BadSignature)?;
         // Signature valid: record it so the exact same signature is rejected
         // while it is still inside the accepted timestamp window.
-        let mut seen = self.seen.lock().unwrap();
+        let mut seen = self.auth.seen.lock().unwrap();
         if seen.len() > 4096 {
             seen.retain(|_, exp| *exp > now);
         }
-        if seen.insert(sig.to_string(), ts + self.tolerance).is_some() {
+        let expiry = self.ts + self.auth.tolerance;
+        if seen.insert(self.sig.to_string(), expiry).is_some() {
             return Err(AuthError::Replay);
         }
         Ok(())
+    }
+
+    /// Check the signature over the complete request. `url` is the request
+    /// target as sent (path + query).
+    pub fn verify(&self, method: &str, url: &str, body: &[u8], now: i64) -> Result<(), Rejection> {
+        self.check(method, url, body, now).map_err(rejection)
+    }
+}
+
+/// HTTP status and message for a refused request.
+pub type Rejection = (u16, &'static str);
+
+fn rejection(e: AuthError) -> Rejection {
+    match e {
+        AuthError::UnknownClient => (401, "unknown client"),
+        AuthError::BadTimestamp | AuthError::Expired => (401, "bad or expired timestamp"),
+        AuthError::BadSignature => (401, "bad signature"),
+        AuthError::Replay => (401, "replayed signature"),
     }
 }
 
@@ -106,28 +139,22 @@ fn header_value(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Enforce authentication for one request from source `src`. `None` state =
-/// auth disabled. Resolution: no matching rule -> 403; matching rule with
-/// `required = false` -> allow (no signature); else the client id must be in
-/// the rule's `clients` AND the signature must verify. `url` is the request
-/// target as sent (path + query).
-pub fn check(
-    auth: Option<&AuthState>,
+/// First half of authentication, from the source address and headers alone (so
+/// a hopeless request is refused before its body is read). Resolution: no
+/// matching rule -> 403; matching rule with `required = false` -> None (no
+/// signature needed); else the client id must be in the rule's `clients`, and
+/// the returned claim must verify against the request.
+pub fn precheck<'a>(
+    auth: &'a AuthState,
     src: &str,
-    method: &str,
-    url: &str,
     headers: &HeaderMap,
-    body: &[u8],
     now: i64,
-) -> Result<(), (u16, &'static str)> {
-    let Some(a) = auth else {
-        return Ok(());
-    };
-    let Some(rule) = a.rule_for(src) else {
+) -> Result<Option<Claim<'a>>, Rejection> {
+    let Some(rule) = auth.rule_for(src) else {
         return Err((403, "no auth rule for source"));
     };
     if !rule.required {
-        return Ok(());
+        return Ok(None);
     }
     let client = header_value(headers, HDR_CLIENT).ok_or((401, "missing X-Mademind-Client"))?;
     if !rule.clients.iter().any(|c| c == &client) {
@@ -135,13 +162,9 @@ pub fn check(
     }
     let ts = header_value(headers, HDR_TIMESTAMP).ok_or((401, "missing X-Mademind-Timestamp"))?;
     let sig = header_value(headers, HDR_SIGNATURE).ok_or((401, "missing X-Mademind-Signature"))?;
-    a.verify(&client, &ts, &sig, method, url, body, now)
-        .map_err(|e| match e {
-            AuthError::UnknownClient => (401, "unknown client"),
-            AuthError::BadTimestamp | AuthError::Expired => (401, "bad or expired timestamp"),
-            AuthError::BadSignature => (401, "bad signature"),
-            AuthError::Replay => (401, "replayed signature"),
-        })
+    auth.claim(&client, &ts, &sig, now)
+        .map(Some)
+        .map_err(rejection)
 }
 
 /// The exact bytes a client signs (and the server verifies) for one request.
@@ -288,6 +311,39 @@ pub(crate) mod tests {
         blob.extend_from_slice(vk.as_bytes());
         let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &blob);
         (sk, vk, format!("ssh-ed25519 {b64} {client_id}"))
+    }
+
+    impl AuthState {
+        #[allow(clippy::too_many_arguments)]
+        fn verify(
+            &self,
+            client: &str,
+            ts: &str,
+            sig: &str,
+            method: &str,
+            url: &str,
+            body: &[u8],
+            now: i64,
+        ) -> Result<(), AuthError> {
+            self.claim(client, ts, sig, now)?
+                .check(method, url, body, now)
+        }
+    }
+
+    /// Both halves of authentication for one request.
+    pub fn check(
+        auth: &AuthState,
+        src: &str,
+        method: &str,
+        url: &str,
+        headers: &HeaderMap,
+        body: &[u8],
+        now: i64,
+    ) -> Result<(), Rejection> {
+        match precheck(auth, src, headers, now)? {
+            Some(claim) => claim.verify(method, url, body, now),
+            None => Ok(()),
+        }
     }
 
     pub fn signed_headers(

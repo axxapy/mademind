@@ -149,7 +149,7 @@ mademind-auth-v1
 <lowercase hex sha256 of the request body>
 ```
 
-The server rejects timestamps more than `tolerance_secs` from its clock, unknown clients, bad signatures, and a signature it has already accepted within the window (replay). Ed25519 is deterministic, so two identical requests in the same second are rejected as a replay. Bodies up to 16 MiB are buffered for the check.
+The server rejects timestamps more than `tolerance_secs` from its clock, unknown clients, bad signatures, and a signature it has already accepted within the window (replay). Ed25519 is deterministic, so two identical requests in the same second are rejected as a replay. What the headers alone rule out (source, client id, timestamp, malformed or missing signature) is refused before the body is read; bodies up to 16 MiB are then buffered for the check.
 
 Keys: `[auth] clients` holds OpenSSH public key bodies (`ssh-ed25519 AAAA…`). The clients store keys as 64-byte hex (32-byte seed ‖ 32-byte public key) in `~/.config/mademind/<id>.key`; `mademind genkey` (or `clients/mademind-auth.ts genkey`) creates one.
 

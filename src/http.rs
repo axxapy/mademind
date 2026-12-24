@@ -12,13 +12,13 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Request, State};
-use axum::http::{header, StatusCode};
+use axum::http::{header, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
 
-use crate::auth::{self, AuthState};
+use crate::auth::{self, AuthState, Rejection};
 use crate::files::handle_file;
 use crate::metrics::{metric_add, metrics_render, normalize_path_label, unix_now};
 use crate::scope::Collections;
@@ -70,41 +70,42 @@ async fn auth_layer(
     if path == "/healthz" || path == "/metrics" {
         return next.run(req).await;
     }
+    // IPv4 clients of a dual-stack socket arrive as ::ffff:a.b.c.d.
+    let src = peer.ip().to_canonical().to_string();
+    let claim = match auth::precheck(auth, &src, req.headers(), unix_now()) {
+        Ok(claim) => claim,
+        Err(e) => return reject(e, req.method(), req.uri(), &src),
+    };
     // The signature covers the body: buffer it, check, then pass it on.
     let (parts, body) = req.into_parts();
     let Ok(bytes) = axum::body::to_bytes(body, MAX_SIGNED_BODY).await else {
         return (StatusCode::PAYLOAD_TOO_LARGE, "body too large").into_response();
     };
-    let url = parts
-        .uri
-        .path_and_query()
-        .map(|p| p.as_str())
-        .unwrap_or("/");
-    // IPv4 clients of a dual-stack socket arrive as ::ffff:a.b.c.d.
-    let src = peer.ip().to_canonical().to_string();
-    if let Err((code, msg)) = auth::check(
-        Some(auth),
-        &src,
-        parts.method.as_str(),
-        url,
-        &parts.headers,
-        &bytes,
-        unix_now(),
-    ) {
-        metric_add(
-            "mademind_auth_rejections_total",
-            &[("code", code.to_string().as_str())],
-            1.0,
-        );
-        eprintln!(
-            "mademind: auth reject {} {url} from {src}: {msg}",
-            parts.method
-        );
-        let status = StatusCode::from_u16(code).unwrap_or(StatusCode::UNAUTHORIZED);
-        return (status, msg).into_response();
+    if let Some(claim) = claim {
+        let url = target(&parts.uri);
+        if let Err(e) = claim.verify(parts.method.as_str(), url, &bytes, unix_now()) {
+            return reject(e, &parts.method, &parts.uri, &src);
+        }
     }
     next.run(Request::from_parts(parts, Body::from(bytes)))
         .await
+}
+
+/// The request target as sent: path plus `?query`.
+fn target(uri: &Uri) -> &str {
+    uri.path_and_query().map(|p| p.as_str()).unwrap_or("/")
+}
+
+fn reject((code, msg): Rejection, method: &Method, uri: &Uri, src: &str) -> Response {
+    metric_add(
+        "mademind_auth_rejections_total",
+        &[("code", code.to_string().as_str())],
+        1.0,
+    );
+    let url = target(uri);
+    eprintln!("mademind: auth reject {method} {url} from {src}: {msg}");
+    let status = StatusCode::from_u16(code).unwrap_or(StatusCode::UNAUTHORIZED);
+    (status, msg).into_response()
 }
 
 async fn count_requests(req: Request, next: Next) -> Response {
@@ -227,5 +228,32 @@ mod tests {
             .body(Body::from(&body[..]))
             .unwrap();
         assert_eq!(call(a, ok).await, (200, "engine:{\"searches\":[]}".into()));
+    }
+
+    /// What can be refused from the headers is, without reading the body (an
+    /// oversized one would otherwise answer 413).
+    #[tokio::test]
+    async fn hopeless_requests_are_refused_before_the_body() {
+        let (sk, vk, _) = test_keypair("laptop");
+        let a = app(vec![], Some(Arc::new(auth_state_for(vk, "laptop", 300))));
+        let big = || Body::from(vec![b' '; MAX_SIGNED_BODY + 1]);
+        let send = |client: &str, ts: i64, sig: &str| {
+            HttpRequest::post("/query")
+                .header(HDR_CLIENT, client)
+                .header(HDR_TIMESTAMP, ts.to_string())
+                .header(HDR_SIGNATURE, sig)
+                .body(big())
+                .unwrap()
+        };
+        let now = unix_now();
+        let (_, _, sig) = signed_headers(&sk, "laptop", now, "POST", "/query", b"");
+        let unsigned = HttpRequest::post("/query").body(big()).unwrap();
+        assert_eq!(call(a.clone(), unsigned).await.0, 401);
+        assert_eq!(call(a.clone(), send("other", now, &sig)).await.0, 401);
+        let (code, msg) = call(a.clone(), send("laptop", now - 1000, &sig)).await;
+        assert_eq!((code, msg.as_str()), (401, "bad or expired timestamp"));
+        assert_eq!(call(a.clone(), send("laptop", now, "AAAA")).await.0, 401);
+        // a plausible signature has to be checked against the body
+        assert_eq!(call(a, send("laptop", now, &sig)).await.0, 413);
     }
 }

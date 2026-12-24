@@ -443,7 +443,7 @@ mod tests {
             headers.insert(k, v.parse().unwrap());
         }
         let check = |url: &str| {
-            crate::auth::check(Some(&state), "10.0.0.5", "POST", url, &headers, body, 1000)
+            crate::auth::tests::check(&state, "10.0.0.5", "POST", url, &headers, body, 1000)
         };
         assert_eq!(check("/query?x=2"), Err((401, "bad signature")));
         assert_eq!(check("/query?x=1"), Ok(()));
