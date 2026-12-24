@@ -35,10 +35,10 @@ prepare() {
 
 build() {
   cd mademind
-  # nvcc can lag the newest GCC; the cuda package names the one it takes in
-  # NVCC_CCBIN (if that is a gccNN package again, add it to makedepends).
-  source /etc/profile.d/cuda.sh
-  export PATH="/opt/cuda/bin:$PATH" CUDAHOSTCXX="$NVCC_CCBIN"
+  # nvcc uses the system's g++. If that gets too new for it, the cuda package
+  # names another one (NVCC_CCBIN in /etc/profile.d/cuda.sh): set that here and
+  # add its package to makedepends.
+  export PATH="/opt/cuda/bin:$PATH"
   export CMAKE_CUDA_ARCHITECTURES="$_cuda_archs"
   export CARGO_TARGET_DIR=target
   cargo build --frozen --release --features cuda
