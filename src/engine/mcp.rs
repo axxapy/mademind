@@ -178,15 +178,17 @@ impl ServerHandler for McpServer {
     async fn call_tool(
         &self,
         request: CallToolRequestParams,
-        _: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
         let args = Value::Object(request.arguments.unwrap_or_default());
-        let result = self
+        let call = self
             .store
-            .run(move |store, rt| rt.block_on(tools::call(store, &request.name, args)))
-            .await
-            .map_err(store_gone)??;
-        Ok(result.into())
+            .run(move |store, rt| rt.block_on(tools::call(store, &request.name, args)));
+        tokio::select! {
+            result = call => Ok(result.map_err(store_gone)??.into()),
+            // The client hung up; rmcp only says so, it doesn't drop this future.
+            _ = context.ct.cancelled() => Err(McpError::internal_error("cancelled", None)),
+        }
     }
 
     async fn list_resource_templates(
