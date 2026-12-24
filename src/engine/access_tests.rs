@@ -440,7 +440,8 @@ async fn a_forbidden_collection_does_not_exist() {
     let ask = |from, names: &'static [&'static str]| {
         let s = &s;
         async move {
-            let args = in_collections(lex("fox"), names);
+            let mut args = in_collections(lex("fox"), names);
+            args["rerank"] = false.into(); // no model here
             let rest = s.http(from, "POST", "/query", &args.to_string()).await;
             let mcp = s.tool(from, "query", args).await;
             let normal = |text: String| text.replace(names[names.len() - 1], "X");
