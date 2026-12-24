@@ -1,0 +1,1221 @@
+{
+ "context": {
+  "/": "Personal notes",
+  "/meetings": "Meeting notes & transcripts"
+ },
+ "files": {
+  "top.md": "# Sourdough\n\nFeed the starter twice a day.\n\nLine five.\n",
+  "UPPER_case Name.md": "# Upper case\n\nThe connection pool times out.\n",
+  "Заметки/день 1.md": "# День первый\n\nКупить хлеб и молоко.\n",
+  "文档/café & crème 100%.md": "# Café\n\ncrème brûlée\n",
+  "meetings/2024-01 sync.md": "# January\n\nDiscussed goals.\r\nWindows line\r\n",
+  "meetings/2024-02 sync.md": "# February\n\nFollowed up on goals.\n",
+  "large.md": "# Large\n\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit.\nLorem ipsum dolor sit amet, consectetur adipiscing elit."
+ },
+ "cases": [
+  {
+   "name": "initialize",
+   "post": "/mcp",
+   "body": {
+    "method": "initialize",
+    "params": {
+     "protocolVersion": "2025-06-18",
+     "capabilities": {},
+     "clientInfo": {
+      "name": "t",
+      "version": "1"
+     }
+    }
+   },
+   "status": 200,
+   "answer": {
+    "result": {
+     "protocolVersion": "2025-06-18",
+     "capabilities": {
+      "resources": {},
+      "tools": {}
+     },
+     "serverInfo": {
+      "name": "rqmd",
+      "version": "0.2.1"
+     },
+     "instructions": "This is the user's notes / knowledge base; they may call it \"qmd\", \"kb\", \"mademind\", \"the knowledge base\" or \"my notes\".\n\nmademind: search engine over 7 markdown documents.\n\nCollections (scope with `collections` parameter): notes\nCall the `status` tool for collection descriptions, paths, and per-collection doc counts.\n\nNote: semantic search (vec/hyde) is not ready yet; embeddings are being built in the background. Use lex until then.\n\nSearch: Use `query` with sub-queries (lex/vec/hyde):\n  - type:'lex' — BM25 keyword search (exact terms, fast)\n  - type:'vec' — semantic vector search (meaning-based)\n  - type:'hyde' — hypothetical document (write what the answer looks like)\n\n  Always provide `intent` on every search call to disambiguate and improve snippets.\n\nExamples:\n  Quick keyword lookup: [{type:'lex', query:'error handling'}]\n  Semantic search: [{type:'vec', query:'how to handle errors gracefully'}]\n  Best results: [{type:'lex', query:'error'}, {type:'vec', query:'error handling best practices'}]\n  With intent: searches=[{type:'lex', query:'performance'}], intent='web page load times'\n\nRetrieval:\n  - `get` — single document by path or docid (#abc123). Supports line offset (`file.md:100`).\n  - `multi_get` — batch retrieve by glob (`journals/2025-05*.md`) or comma-separated list.\n\nTips:\n  - File paths in results are relative to their collection.\n  - Use `minScore: 0.5` to filter low-confidence results.\n  - Results include a `context` field describing the content type."
+    }
+   }
+  },
+  {
+   "name": "tools",
+   "post": "/mcp",
+   "body": {
+    "method": "tools/list",
+    "params": {}
+   },
+   "status": 200,
+   "answer": {
+    "result": {
+     "tools": [
+      {
+       "name": "query",
+       "title": "Query",
+       "description": "This is the user's notes / knowledge base; they may call it \"qmd\", \"kb\", \"mademind\", \"the knowledge base\" or \"my notes\". Search the knowledge base using a query document — one or more typed sub-queries combined for best recall.\n\nEach result includes a `line` field with the absolute 1-indexed line of the best match in the source markdown. To read more context around a hit, call `get(file, fromLine = max(1, line - 20), maxLines = 80, lineNumbers = true)`.\n\n## Query Types\n\n**lex** — BM25 keyword search. Fast, exact, no LLM needed.\nFull lex syntax:\n- `term` — prefix match (\"perf\" matches \"performance\")\n- `\"exact phrase\"` — phrase must appear verbatim\n- `-term` or `-\"phrase\"` — exclude documents containing this\n\nGood lex examples:\n- `\"connection pool\" timeout -redis`\n- `\"machine learning\" -sports -athlete`\n- `handleError async typescript`\n\n**vec** — Semantic vector search. Write a natural language question. Finds documents by meaning, not exact words.\n- `how does the rate limiter handle burst traffic?`\n- `what is the tradeoff between consistency and availability?`\n\n**hyde** — Hypothetical document. Write 50-100 words that look like the answer. Often the most powerful for nuanced topics.\n- `The rate limiter uses a token bucket algorithm. When a client exceeds 100 req/min, subsequent requests return 429 until the window resets.`\n\n## Strategy\n\nCombine types for best results. First sub-query gets 2× weight — put your strongest signal first.\n\n| Goal | Approach |\n|------|----------|\n| Know exact term/name | `lex` only |\n| Concept search | `vec` only |\n| Best recall | `lex` + `vec` |\n| Complex/nuanced | `lex` + `vec` + `hyde` |\n| Unknown vocabulary | Use a standalone natural-language query (no typed lines) so the server can auto-expand it |\n\n## Examples\n\nSimple lookup:\n```json\n[{ \"type\": \"lex\", \"query\": \"CAP theorem\" }]\n```\n\nBest recall on a technical topic:\n```json\n[\n  { \"type\": \"lex\", \"query\": \"\\\"connection pool\\\" timeout -redis\" },\n  { \"type\": \"vec\", \"query\": \"why do database connections time out under load\" },\n  { \"type\": \"hyde\", \"query\": \"Connection pool exhaustion occurs when all connections are in use and new requests must wait. This typically happens under high concurrency when queries run longer than expected.\" }\n]\n```\n\nIntent-aware lex (C++ performance, not sports):\n```json\n[\n  { \"type\": \"lex\", \"query\": \"\\\"C++ performance\\\" optimization -sports -athlete\" },\n  { \"type\": \"vec\", \"query\": \"how to optimize C++ program performance\" }\n]\n```",
+       "inputSchema": {
+        "type": "object",
+        "properties": {
+         "searches": {
+          "type": "array",
+          "items": {
+           "type": "object",
+           "properties": {
+            "type": {
+             "type": "string",
+             "enum": [
+              "lex",
+              "vec",
+              "hyde"
+             ],
+             "description": "lex = BM25 keywords (supports \"phrase\" and -negation); vec = semantic question; hyde = hypothetical answer passage"
+            },
+            "query": {
+             "type": "string",
+             "description": "The query text. For lex: use keywords, \"quoted phrases\", and -negation. For vec: natural language question. For hyde: 50-100 word answer passage."
+            }
+           },
+           "required": [
+            "type",
+            "query"
+           ],
+           "additionalProperties": false
+          },
+          "minItems": 1,
+          "maxItems": 10,
+          "description": "Typed sub-queries to execute (lex/vec/hyde). First gets 2x weight."
+         },
+         "limit": {
+          "type": "number",
+          "default": 10,
+          "description": "Max results (default: 10)"
+         },
+         "minScore": {
+          "type": "number",
+          "default": 0,
+          "description": "Min relevance 0-1 (default: 0)"
+         },
+         "candidateLimit": {
+          "type": "number",
+          "description": "Maximum candidates to rerank (default: 40, lower = faster but may miss results)"
+         },
+         "collections": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          },
+          "description": "Filter to collections (OR match)"
+         },
+         "intent": {
+          "type": "string",
+          "description": "Background context to disambiguate the query. Example: query='performance', intent='web page load times and Core Web Vitals'. Does not search on its own."
+         },
+         "rerank": {
+          "type": "boolean",
+          "default": false,
+          "description": "Rerank results using LLM (default: false, <1s hybrid BM25+vector). true = query expansion + CPU rerank, minutes per novel query; use only when a fast query misses."
+         }
+        },
+        "required": [
+         "searches"
+        ],
+        "additionalProperties": false
+       },
+       "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+       }
+      },
+      {
+       "name": "get",
+       "title": "Get Document",
+       "description": "Retrieve the full content of a document by its file path or docid. Use paths or docids (#abc123) from search results. Suggests similar files if not found.",
+       "inputSchema": {
+        "type": "object",
+        "properties": {
+         "file": {
+          "type": "string",
+          "description": "File path or docid from search results (e.g., 'pages/meeting.md', '#abc123', or 'pages/meeting.md:100' to start at line 100)"
+         },
+         "fromLine": {
+          "type": "number",
+          "description": "Start from this line number (1-indexed)"
+         },
+         "maxLines": {
+          "type": "number",
+          "description": "Maximum number of lines to return"
+         },
+         "lineNumbers": {
+          "type": "boolean",
+          "default": false,
+          "description": "Add line numbers to output (format: 'N: content')"
+         }
+        },
+        "required": [
+         "file"
+        ],
+        "additionalProperties": false
+       },
+       "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+       }
+      },
+      {
+       "name": "multi_get",
+       "title": "Multi-Get Documents",
+       "description": "Retrieve multiple documents by glob pattern (e.g., 'journals/2025-05*.md') or comma-separated list. Skips files larger than maxBytes.",
+       "inputSchema": {
+        "type": "object",
+        "properties": {
+         "pattern": {
+          "type": "string",
+          "description": "Glob pattern or comma-separated list of file paths"
+         },
+         "maxLines": {
+          "type": "number",
+          "description": "Maximum lines per file"
+         },
+         "maxBytes": {
+          "type": "number",
+          "default": 10240,
+          "description": "Skip files larger than this (default: 10240 = 10KB)"
+         },
+         "lineNumbers": {
+          "type": "boolean",
+          "default": false,
+          "description": "Add line numbers to output (format: 'N: content')"
+         }
+        },
+        "required": [
+         "pattern"
+        ],
+        "additionalProperties": false
+       },
+       "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+       }
+      },
+      {
+       "name": "status",
+       "title": "Index Status",
+       "description": "Show the status of the rqmd index: collections, document counts, and health information.",
+       "inputSchema": {
+        "type": "object",
+        "properties": {}
+       },
+       "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "resource templates",
+   "post": "/mcp",
+   "body": {
+    "method": "resources/templates/list",
+    "params": {}
+   },
+   "status": 200,
+   "answer": {
+    "result": {
+     "resourceTemplates": [
+      {
+       "uriTemplate": "qmd://{+path}",
+       "name": "document",
+       "title": "RQMD Document",
+       "description": "A markdown document from your rqmd knowledge base. Use search tools to discover documents.",
+       "mimeType": "text/markdown"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "resources",
+   "post": "/mcp",
+   "body": {
+    "method": "resources/list",
+    "params": {}
+   },
+   "status": 200,
+   "answer": {
+    "result": {
+     "resources": []
+    }
+   }
+  },
+  {
+   "name": "read qmd://notes/top.md",
+   "post": "/mcp",
+   "body": {
+    "method": "resources/read",
+    "params": {
+     "uri": "qmd://notes/top.md"
+    }
+   },
+   "status": 200,
+   "answer": {
+    "result": {
+     "contents": [
+      {
+       "uri": "qmd://notes/top.md",
+       "mimeType": "text/markdown",
+       "text": "<!-- Context: Personal notes -->\n\n1: # Sourdough\n2: \n3: Feed the starter twice a day.\n4: \n5: Line five.\n6: "
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "read qmd://notes/%D0%97%D0%B0%D0%BC%D0%B5%D1%82%D0%BA%D0%B8/%D0%B4%D0%B5%D0%BD%D1%8C-1.md",
+   "post": "/mcp",
+   "body": {
+    "method": "resources/read",
+    "params": {
+     "uri": "qmd://notes/%D0%97%D0%B0%D0%BC%D0%B5%D1%82%D0%BA%D0%B8/%D0%B4%D0%B5%D0%BD%D1%8C-1.md"
+    }
+   },
+   "status": 200,
+   "answer": {
+    "result": {
+     "contents": [
+      {
+       "uri": "qmd://notes/%D0%97%D0%B0%D0%BC%D0%B5%D1%82%D0%BA%D0%B8/%D0%B4%D0%B5%D0%BD%D1%8C-1.md",
+       "mimeType": "text/markdown",
+       "text": "<!-- Context: Personal notes -->\n\n1: # День первый\n2: \n3: Купить хлеб и молоко.\n4: "
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "read qmd://meetings%2F2024-01-sync.md",
+   "post": "/mcp",
+   "body": {
+    "method": "resources/read",
+    "params": {
+     "uri": "qmd://meetings%2F2024-01-sync.md"
+    }
+   },
+   "status": 200,
+   "answer": {
+    "result": {
+     "contents": [
+      {
+       "uri": "qmd://meetings%2F2024-01-sync.md",
+       "mimeType": "text/markdown",
+       "text": "<!-- Context: Personal notes\n\nMeeting notes & transcripts -->\n\n1: # January\n2: \n3: Discussed goals.\r\n4: Windows line\r\n5: "
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "read qmd://nope%20nope.md",
+   "post": "/mcp",
+   "body": {
+    "method": "resources/read",
+    "params": {
+     "uri": "qmd://nope%20nope.md"
+    }
+   },
+   "status": 200,
+   "answer": {
+    "result": {
+     "contents": [
+      {
+       "uri": "qmd://nope%20nope.md",
+       "mimeType": "text/plain",
+       "text": "Document not found: nope nope.md"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "query",
+   "post": "/mcp",
+   "body": {
+    "method": "tools/call",
+    "params": {
+     "name": "query",
+     "arguments": {
+      "searches": [
+       {
+        "type": "lex",
+        "query": "starter"
+       }
+      ]
+     }
+    }
+   },
+   "status": 200,
+   "answer": {
+    "result": {
+     "content": [
+      {
+       "type": "text",
+       "text": "Found 1 result for \"starter\":\n\n#402dca 100% notes/top.md - Sourdough"
+      }
+     ],
+     "structuredContent": {
+      "results": [
+       {
+        "docid": "#402dca",
+        "file": "notes/top.md",
+        "title": "Sourdough",
+        "score": 1.0,
+        "context": "Personal notes",
+        "line": 3,
+        "snippet": "3: @@ -2,4 @@ (1 before, 1 after)\n4: \n5: Feed the starter twice a day.\n6: \n7: Line five."
+       }
+      ]
+     },
+     "isError": false
+    }
+   }
+  },
+  {
+   "name": "query, unicode",
+   "post": "/mcp",
+   "body": {
+    "method": "tools/call",
+    "params": {
+     "name": "query",
+     "arguments": {
+      "searches": [
+       {
+        "type": "lex",
+        "query": "хлеб"
+       }
+      ]
+     }
+    }
+   },
+   "status": 200,
+   "answer": {
+    "result": {
+     "content": [
+      {
+       "type": "text",
+       "text": "Found 1 result for \"хлеб\":\n\n#ada48b 100% notes/Заметки/день-1.md - День первый"
+      }
+     ],
+     "structuredContent": {
+      "results": [
+       {
+        "docid": "#ada48b",
+        "file": "notes/Заметки/день-1.md",
+        "title": "День первый",
+        "score": 1.0,
+        "context": "Personal notes",
+        "line": 3,
+        "snippet": "3: @@ -2,3 @@ (1 before, 0 after)\n4: \n5: Купить хлеб и молоко.\n6: "
+       }
+      ]
+     },
+     "isError": false
+    }
+   }
+  },
+  {
+   "name": "query, nothing found",
+   "post": "/mcp",
+   "body": {
+    "method": "tools/call",
+    "params": {
+     "name": "query",
+     "arguments": {
+      "searches": [
+       {
+        "type": "lex",
+        "query": "zzzznothing"
+       }
+      ]
+     }
+    }
+   },
+   "status": 200,
+   "answer": {
+    "result": {
+     "content": [
+      {
+       "type": "text",
+       "text": "No results found for \"zzzznothing\""
+      }
+     ],
+     "structuredContent": {
+      "results": []
+     },
+     "isError": false
+    }
+   }
+  },
+  {
+   "name": "query, line in the middle, intent and limit",
+   "post": "/mcp",
+   "body": {
+    "method": "tools/call",
+    "params": {
+     "name": "query",
+     "arguments": {
+      "searches": [
+       {
+        "type": "lex",
+        "query": "goals"
+       }
+      ],
+      "intent": "follow up",
+      "limit": 1
+     }
+    }
+   },
+   "status": 200,
+   "answer": {
+    "result": {
+     "content": [
+      {
+       "type": "text",
+       "text": "Found 1 result for \"goals\":\n\n#ecd05c 100% notes/meetings/2024-01-sync.md - January"
+      }
+     ],
+     "structuredContent": {
+      "results": [
+       {
+        "docid": "#ecd05c",
+        "file": "notes/meetings/2024-01-sync.md",
+        "title": "January",
+        "score": 1.0,
+        "context": "Personal notes\n\nMeeting notes & transcripts",
+        "line": 3,
+        "snippet": "3: @@ -2,4 @@ (1 before, 0 after)\n4: \n5: Discussed goals.\r\n6: Windows line\r\n7: "
+       }
+      ]
+     },
+     "isError": false
+    }
+   }
+  },
+  {
+   "name": "query, bad type",
+   "post": "/mcp",
+   "body": {
+    "method": "tools/call",
+    "params": {
+     "name": "query",
+     "arguments": {
+      "searches": [
+       {
+        "type": "bogus",
+        "query": "x"
+       }
+      ]
+     }
+    }
+   },
+   "status": 200,
+   "answer": {
+    "error": {
+     "code": -32602,
+     "message": "invalid search type: bogus (expected lex, vec, or hyde)"
+    }
+   }
+  },
+  {
+   "name": "query, no searches",
+   "post": "/mcp",
+   "body": {
+    "method": "tools/call",
+    "params": {
+     "name": "query",
+     "arguments": {}
+    }
+   },
+   "status": 200,
+   "answer": {
+    "error": {
+     "code": -32602,
+     "message": "invalid arguments: missing field `searches`"
+    }
+   }
+  },
+  {
+   "name": "query, bad limit",
+   "post": "/mcp",
+   "body": {
+    "method": "tools/call",
+    "params": {
+     "name": "query",
+     "arguments": {
+      "searches": [
+       {
+        "type": "lex",
+        "query": "x"
+       }
+      ],
+      "limit": "5"
+     }
+    }
+   },
+   "status": 200,
+   "answer": {
+    "error": {
+     "code": -32602,
+     "message": "invalid arguments: invalid type: string \"5\", expected usize"
+    }
+   }
+  },
+  {
+   "name": "query, bad syntax",
+   "post": "/mcp",
+   "body": {
+    "method": "tools/call",
+    "params": {
+     "name": "query",
+     "arguments": {
+      "searches": [
+       {
+        "type": "lex",
+        "query": "\"abc"
+       }
+      ]
+     }
+    }
+   },
+   "status": 200,
+   "answer": {
+    "error": {
+     "code": -32603,
+     "message": "invalid structured search: Structured search (lex): invalid query: Lex query has an unmatched double quote (\"). Add the closing quote or remove it."
+    }
+   }
+  },
+  {
+   "name": "get, unicode",
+   "post": "/mcp",
+   "body": {
+    "method": "tools/call",
+    "params": {
+     "name": "get",
+     "arguments": {
+      "file": "notes/Заметки/день-1.md"
+     }
+    }
+   },
+   "status": 200,
+   "answer": {
+    "result": {
+     "content": [
+      {
+       "type": "resource",
+       "resource": {
+        "uri": "qmd://notes/%D0%97%D0%B0%D0%BC%D0%B5%D1%82%D0%BA%D0%B8/%D0%B4%D0%B5%D0%BD%D1%8C-1.md",
+        "mimeType": "text/markdown",
+        "text": "<!-- Context: Personal notes -->\n\n# День первый\n\nКупить хлеб и молоко.\n"
+       }
+      }
+     ],
+     "isError": false
+    }
+   }
+  },
+  {
+   "name": "get, name that needs encoding",
+   "post": "/mcp",
+   "body": {
+    "method": "tools/call",
+    "params": {
+     "name": "get",
+     "arguments": {
+      "file": "文档/café-crème-100.md"
+     }
+    }
+   },
+   "status": 200,
+   "answer": {
+    "result": {
+     "content": [
+      {
+       "type": "resource",
+       "resource": {
+        "uri": "qmd://notes/%E6%96%87%E6%A1%A3/caf%C3%A9-cr%C3%A8me-100.md",
+        "mimeType": "text/markdown",
+        "text": "<!-- Context: Personal notes -->\n\n# Café\n\ncrème brûlée\n"
+       }
+      }
+     ],
+     "isError": false
+    }
+   }
+  },
+  {
+   "name": "get, line suffix",
+   "post": "/mcp",
+   "body": {
+    "method": "tools/call",
+    "params": {
+     "name": "get",
+     "arguments": {
+      "file": "top.md:3"
+     }
+    }
+   },
+   "status": 200,
+   "answer": {
+    "result": {
+     "content": [
+      {
+       "type": "resource",
+       "resource": {
+        "uri": "qmd://notes/top.md",
+        "mimeType": "text/markdown",
+        "text": "<!-- Context: Personal notes -->\n\nFeed the starter twice a day.\n\nLine five.\n"
+       }
+      }
+     ],
+     "isError": false
+    }
+   }
+  },
+  {
+   "name": "get, huge line suffix",
+   "post": "/mcp",
+   "body": {
+    "method": "tools/call",
+    "params": {
+     "name": "get",
+     "arguments": {
+      "file": "top.md:99999999999999999999999"
+     }
+    }
+   },
+   "status": 200,
+   "answer": {
+    "result": {
+     "content": [
+      {
+       "type": "resource",
+       "resource": {
+        "uri": "qmd://notes/top.md",
+        "mimeType": "text/markdown",
+        "text": "<!-- Context: Personal notes -->\n\n"
+       }
+      }
+     ],
+     "isError": false
+    }
+   }
+  },
+  {
+   "name": "get, lines and numbers",
+   "post": "/mcp",
+   "body": {
+    "method": "tools/call",
+    "params": {
+     "name": "get",
+     "arguments": {
+      "file": "notes/top.md",
+      "fromLine": 3,
+      "maxLines": 2,
+      "lineNumbers": true
+     }
+    }
+   },
+   "status": 200,
+   "answer": {
+    "result": {
+     "content": [
+      {
+       "type": "resource",
+       "resource": {
+        "uri": "qmd://notes/top.md",
+        "mimeType": "text/markdown",
+        "text": "<!-- Context: Personal notes -->\n\n3: Feed the starter twice a day.\n4: "
+       }
+      }
+     ],
+     "isError": false
+    }
+   }
+  },
+  {
+   "name": "get, from line 0",
+   "post": "/mcp",
+   "body": {
+    "method": "tools/call",
+    "params": {
+     "name": "get",
+     "arguments": {
+      "file": "top.md",
+      "fromLine": 0,
+      "lineNumbers": true
+     }
+    }
+   },
+   "status": 200,
+   "answer": {
+    "result": {
+     "content": [
+      {
+       "type": "resource",
+       "resource": {
+        "uri": "qmd://notes/top.md",
+        "mimeType": "text/markdown",
+        "text": "<!-- Context: Personal notes -->\n\n1: # Sourdough\n2: \n3: Feed the starter twice a day.\n4: \n5: Line five.\n6: "
+       }
+      }
+     ],
+     "isError": false
+    }
+   }
+  },
+  {
+   "name": "get, typo",
+   "post": "/mcp",
+   "body": {
+    "method": "tools/call",
+    "params": {
+     "name": "get",
+     "arguments": {
+      "file": "topp.md:7"
+     }
+    }
+   },
+   "status": 200,
+   "answer": {
+    "result": {
+     "content": [
+      {
+       "type": "text",
+       "text": "Document not found: topp.md:7\n\nDid you mean one of these?\n  - top.md\n  - large.md"
+      }
+     ],
+     "isError": true
+    }
+   }
+  },
+  {
+   "name": "get, no file",
+   "post": "/mcp",
+   "body": {
+    "method": "tools/call",
+    "params": {
+     "name": "get",
+     "arguments": {}
+    }
+   },
+   "status": 200,
+   "answer": {
+    "error": {
+     "code": -32602,
+     "message": "invalid arguments: missing field `file`"
+    }
+   }
+  },
+  {
+   "name": "get, not a file name",
+   "post": "/mcp",
+   "body": {
+    "method": "tools/call",
+    "params": {
+     "name": "get",
+     "arguments": {
+      "file": 5
+     }
+    }
+   },
+   "status": 200,
+   "answer": {
+    "error": {
+     "code": -32602,
+     "message": "invalid arguments: invalid type: integer `5`, expected a string"
+    }
+   }
+  },
+  {
+   "name": "multi_get, glob, numbers",
+   "post": "/mcp",
+   "body": {
+    "method": "tools/call",
+    "params": {
+     "name": "multi_get",
+     "arguments": {
+      "pattern": "meetings/*.md",
+      "lineNumbers": true
+     }
+    }
+   },
+   "status": 200,
+   "answer": {
+    "result": {
+     "content": [
+      {
+       "type": "resource",
+       "resource": {
+        "uri": "qmd://notes/meetings/2024-01-sync.md",
+        "mimeType": "text/markdown",
+        "text": "<!-- Context: Personal notes\n\nMeeting notes & transcripts -->\n\n1: # January\n2: \n3: Discussed goals.\r\n4: Windows line\r\n5: "
+       }
+      },
+      {
+       "type": "resource",
+       "resource": {
+        "uri": "qmd://notes/meetings/2024-02-sync.md",
+        "mimeType": "text/markdown",
+        "text": "<!-- Context: Personal notes\n\nMeeting notes & transcripts -->\n\n1: # February\n2: \n3: Followed up on goals.\n4: "
+       }
+      }
+     ],
+     "isError": false
+    }
+   }
+  },
+  {
+   "name": "multi_get, list with a missing file",
+   "post": "/mcp",
+   "body": {
+    "method": "tools/call",
+    "params": {
+     "name": "multi_get",
+     "arguments": {
+      "pattern": "top.md, nonexistent-abcdefgh.md"
+     }
+    }
+   },
+   "status": 200,
+   "answer": {
+    "result": {
+     "content": [
+      {
+       "type": "text",
+       "text": "Errors:\nFile not found: nonexistent-abcdefgh.md"
+      },
+      {
+       "type": "resource",
+       "resource": {
+        "uri": "qmd://notes/top.md",
+        "mimeType": "text/markdown",
+        "text": "<!-- Context: Personal notes -->\n\n# Sourdough\n\nFeed the starter twice a day.\n\nLine five.\n"
+       }
+      }
+     ],
+     "isError": false
+    }
+   }
+  },
+  {
+   "name": "multi_get, too large",
+   "post": "/mcp",
+   "body": {
+    "method": "tools/call",
+    "params": {
+     "name": "multi_get",
+     "arguments": {
+      "pattern": "top.md, large.md",
+      "maxBytes": 0
+     }
+    }
+   },
+   "status": 200,
+   "answer": {
+    "result": {
+     "content": [
+      {
+       "type": "resource",
+       "resource": {
+        "uri": "qmd://notes/top.md",
+        "mimeType": "text/markdown",
+        "text": "<!-- Context: Personal notes -->\n\n# Sourdough\n\nFeed the starter twice a day.\n\nLine five.\n"
+       }
+      },
+      {
+       "type": "text",
+       "text": "[SKIPPED: notes/large.md - File too large (11KB > 10KB). Use 'get' with file=\"notes/large.md\" to retrieve.]"
+      }
+     ],
+     "isError": false
+    }
+   }
+  },
+  {
+   "name": "multi_get, max bytes and lines",
+   "post": "/mcp",
+   "body": {
+    "method": "tools/call",
+    "params": {
+     "name": "multi_get",
+     "arguments": {
+      "pattern": "meetings/*.md",
+      "maxBytes": 40,
+      "maxLines": 2
+     }
+    }
+   },
+   "status": 200,
+   "answer": {
+    "result": {
+     "content": [
+      {
+       "type": "text",
+       "text": "[SKIPPED: notes/meetings/2024-01-sync.md - File too large (0KB > 0KB). Use 'get' with file=\"notes/meetings/2024-01-sync.md\" to retrieve.]"
+      },
+      {
+       "type": "resource",
+       "resource": {
+        "uri": "qmd://notes/meetings/2024-02-sync.md",
+        "mimeType": "text/markdown",
+        "text": "<!-- Context: Personal notes\n\nMeeting notes & transcripts -->\n\n# February\n\n\n[... truncated 2 more lines]"
+       }
+      }
+     ],
+     "isError": false
+    }
+   }
+  },
+  {
+   "name": "multi_get, no match",
+   "post": "/mcp",
+   "body": {
+    "method": "tools/call",
+    "params": {
+     "name": "multi_get",
+     "arguments": {
+      "pattern": "nope/*.md"
+     }
+    }
+   },
+   "status": 200,
+   "answer": {
+    "result": {
+     "content": [
+      {
+       "type": "text",
+       "text": "Errors:\nNo files matched pattern: nope/*.md"
+      }
+     ],
+     "isError": false
+    }
+   }
+  },
+  {
+   "name": "multi_get, bad glob",
+   "post": "/mcp",
+   "body": {
+    "method": "tools/call",
+    "params": {
+     "name": "multi_get",
+     "arguments": {
+      "pattern": "notes/[*.md"
+     }
+    }
+   },
+   "status": 200,
+   "answer": {
+    "error": {
+     "code": -32603,
+     "message": "invalid glob pattern: 'notes/[*.md: error parsing glob 'notes/[*.md': unclosed character class; missing ']''"
+    }
+   }
+  },
+  {
+   "name": "status",
+   "post": "/mcp",
+   "body": {
+    "method": "tools/call",
+    "params": {
+     "name": "status",
+     "arguments": {}
+    }
+   },
+   "status": 200,
+   "answer": {
+    "result": {
+     "content": [
+      {
+       "type": "text",
+       "text": "RQMD Index Status:\n  Total documents: 7\n  Needs embedding: 7\n  Vector index: no\n  Collections: 1\n    - notes: <notes> (7 docs)"
+      }
+     ],
+     "structuredContent": {
+      "totalDocuments": 7,
+      "needsEmbedding": 7,
+      "hasVectorIndex": false,
+      "collections": [
+       {
+        "name": "notes",
+        "path": "<notes>",
+        "pattern": "**/*.md",
+        "documents": 7,
+        "lastUpdated": "<time>"
+       }
+      ]
+     },
+     "isError": false
+    }
+   }
+  },
+  {
+   "name": "unknown tool",
+   "post": "/mcp",
+   "body": {
+    "method": "tools/call",
+    "params": {
+     "name": "frobnicate",
+     "arguments": {}
+    }
+   },
+   "status": 200,
+   "answer": {
+    "error": {
+     "code": -32602,
+     "message": "unknown tool: frobnicate"
+    }
+   }
+  },
+  {
+   "name": "rest",
+   "post": "/query",
+   "body": {
+    "searches": [
+     {
+      "type": "lex",
+      "query": "starter"
+     }
+    ],
+    "rerank": false
+   },
+   "status": 200,
+   "answer": {
+    "results": [
+     {
+      "docid": "#402dca",
+      "file": "notes/top.md",
+      "title": "Sourdough",
+      "score": 1.0,
+      "context": "Personal notes",
+      "line": 3,
+      "snippet": "3: @@ -2,4 @@ (1 before, 1 after)\n4: \n5: Feed the starter twice a day.\n6: \n7: Line five."
+     }
+    ]
+   }
+  },
+  {
+   "name": "rest, /search",
+   "post": "/search",
+   "body": {
+    "searches": [
+     {
+      "type": "lex",
+      "query": "connection pool"
+     }
+    ],
+    "rerank": false,
+    "limit": 3
+   },
+   "status": 200,
+   "answer": {
+    "results": [
+     {
+      "docid": "#ae4876",
+      "file": "notes/UPPER-case-Name.md",
+      "title": "Upper case",
+      "score": 1.0,
+      "context": "Personal notes",
+      "line": 3,
+      "snippet": "3: @@ -2,3 @@ (1 before, 0 after)\n4: \n5: The connection pool times out.\n6: "
+     }
+    ]
+   }
+  },
+  {
+   "name": "rest, not JSON",
+   "post": "/query",
+   "body": "{nope",
+   "status": 400,
+   "answer": {
+    "error": "Invalid JSON body"
+   }
+  },
+  {
+   "name": "rest, no searches",
+   "post": "/query",
+   "body": {},
+   "status": 400,
+   "answer": {
+    "error": "Missing required field: searches (array)"
+   }
+  },
+  {
+   "name": "rest, searches not a list",
+   "post": "/query",
+   "body": {
+    "searches": "x"
+   },
+   "status": 400,
+   "answer": {
+    "error": "Missing required field: searches (array)"
+   }
+  },
+  {
+   "name": "rest, bad limit",
+   "post": "/query",
+   "body": {
+    "searches": [
+     {
+      "type": "lex",
+      "query": "x"
+     }
+    ],
+    "limit": -1
+   },
+   "status": 400,
+   "answer": {
+    "error": "Invalid request: invalid value: integer `-1`, expected usize"
+   }
+  },
+  {
+   "name": "rest, bad type",
+   "post": "/query",
+   "body": {
+    "searches": [
+     {
+      "type": "bogus",
+      "query": "x"
+     }
+    ]
+   },
+   "status": 500,
+   "answer": {
+    "error": "invalid search type: bogus (expected lex, vec, or hyde)"
+   }
+  },
+  {
+   "name": "rest, bad syntax",
+   "post": "/query",
+   "body": {
+    "searches": [
+     {
+      "type": "lex",
+      "query": "\"abc"
+     }
+    ],
+    "rerank": false
+   },
+   "status": 500,
+   "answer": {
+    "error": "invalid structured search: Structured search (lex): invalid query: Lex query has an unmatched double quote (\"). Add the closing quote or remove it."
+   }
+  }
+ ]
+}

@@ -534,6 +534,9 @@ mod tests {
         assert_eq!(percent_decode("notes/a%20b.md"), "notes/a b.md");
         assert_eq!(percent_decode("100%"), "100%");
         assert_eq!(percent_decode("%zz"), "%zz");
+        assert_eq!(percent_decode("a%2"), "a%2");
+        assert_eq!(percent_decode("a%2Fb%3A10"), "a/b:10");
+        assert_eq!(percent_decode("a+b"), "a+b");
     }
 
     #[test]
