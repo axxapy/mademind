@@ -39,10 +39,6 @@ build() {
   # nvcc lags the newest GCC; the cuda package names the supported one.
   export NVCC_CCBIN=/usr/bin/g++-15 CUDAHOSTCXX=/usr/bin/g++-15
   export CMAKE_CUDA_ARCHITECTURES="$_cuda_archs"
-  # llama.cpp in llama-cpp-sys-2 0.1.146 (pinned by rqmd-core 0.2.1) misses
-  # `#include <cuda/iterator>`, which CCCL >= 3.4 (CUDA 13.3) requires; newer
-  # llama.cpp has it. Drop once rqmd-core moves past 0.1.146.
-  export CUDAFLAGS="--pre-include cuda/iterator"
   export CARGO_TARGET_DIR=target
   cargo build --frozen --release --features cuda
 }
