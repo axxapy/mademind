@@ -17,8 +17,10 @@ interface Seen {
 }
 const seen: Seen[] = [];
 const signatures = new Set<string>();
+let replays = 0;
 const server = Bun.serve({
   port: 0,
+  hostname: "127.0.0.1", // no name lookup: `localhost` can be slow to resolve
   async fetch(req) {
     const target = req.url.slice(server.url.origin.length);
     const body = await req.text();
@@ -27,7 +29,10 @@ const server = Bun.serve({
     const msg = `mademind-auth-v1\nlaptop\n${h("timestamp")}\n${req.method} ${target}\n${digest}`;
     if (!verify(null, Buffer.from(msg), publicKey, Buffer.from(h("signature"), "base64")))
       return new Response("bad signature", { status: 401 });
-    if (signatures.has(h("signature"))) return new Response("replayed signature", { status: 401 });
+    if (signatures.has(h("signature"))) {
+      replays++;
+      return new Response("replayed signature", { status: 401 });
+    }
     signatures.add(h("signature"));
     seen.push({ target, body });
     return Response.json({ results: [] });
@@ -35,7 +40,10 @@ const server = Bun.serve({
 });
 process.env.MADEMIND_URL = server.url.origin;
 afterAll(() => server.stop(true));
-beforeEach(() => void seen.splice(0));
+beforeEach(() => {
+  seen.splice(0);
+  replays = 0;
+});
 
 const pathOf = (target: string) => {
   expect(target).toStartWith("/file?path=");
@@ -47,7 +55,6 @@ test("lib/auth.ts: parallel identical requests all pass", async () => {
   const path = "notes/Заметки/a b%.md";
   const file = `${server.url.origin}/file?path=${encodeURIComponent(path)}`;
   const body = JSON.stringify({ searches: [] });
-  const started = performance.now();
   const all = await Promise.all(
     Array.from({ length: 20 }, () => [
       signedFetch(`${server.url.origin}/query`, { method: "POST", body }),
@@ -55,7 +62,7 @@ test("lib/auth.ts: parallel identical requests all pass", async () => {
     ]).flat(),
   );
   expect(all.map((r) => r.status)).toEqual(Array(40).fill(200));
-  expect(performance.now() - started).toBeLessThan(900);
+  expect(replays).toBe(0); // unique at the first try, not signed again
   for (const s of seen) {
     if (s.body) expect(JSON.parse(s.body)).toEqual({ searches: [] });
     else expect(pathOf(s.target)).toBe(path);
@@ -87,5 +94,6 @@ test("pi extension: parallel identical tool calls all pass", async () => {
   );
   for (const t of texts) expect(t.content[0].text).not.toContain("replayed");
   expect(seen.length).toBe(20);
+  expect(replays).toBe(0);
   for (const s of seen) if (!s.body) expect(pathOf(s.target)).toBe(path);
 });

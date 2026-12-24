@@ -7,6 +7,7 @@ const received: any[] = [];
 const answers: Record<string, any> = {};
 const server = Bun.serve({
   port: 0,
+  hostname: "127.0.0.1", // no name lookup: `localhost` can be slow to resolve
   async fetch(req) {
     const msg = await req.json();
     received.push(msg);
