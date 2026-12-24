@@ -693,4 +693,54 @@ mod tests {
         engine.shutdown().await;
         let _ = std::fs::remove_dir_all(&d);
     }
+
+    /// Clients that talk to /mcp directly get the same `query` as those behind
+    /// the stdio proxy: no reranking unless asked, and described that way.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn mcp_query_does_not_rerank_by_default() {
+        let d = tmpdir("mcp");
+        std::fs::write(d.join("a.md"), "# Sourdough\n\nFeed the starter.\n").unwrap();
+        let engine = Builtin::open(&notes_config(&d, &d)).unwrap();
+        engine.update().await.unwrap();
+        let rpc = |method: &str, params: Value| {
+            let msg = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+            let req = Request::post("/mcp")
+                .header("host", "localhost")
+                .header("content-type", "application/json")
+                .header("accept", "application/json, text/event-stream")
+                .body(Body::from(msg.to_string()))
+                .unwrap();
+            let call = engine.router().oneshot(req);
+            async {
+                let resp = call.await.unwrap();
+                let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+                    .await
+                    .unwrap();
+                serde_json::from_slice::<Value>(&bytes).unwrap()["result"].take()
+            }
+        };
+        let tools = rpc("tools/list", json!({})).await;
+        let query = &tools["tools"][0];
+        assert_eq!(query["name"], "query");
+        let described = query["description"].as_str().unwrap();
+        assert_eq!(described.matches("my notes").count(), 1);
+        let rerank = &query["inputSchema"]["properties"]["rerank"];
+        assert_eq!(rerank["default"], false);
+        assert!(rerank["description"]
+            .as_str()
+            .unwrap()
+            .contains("default: false"));
+
+        // Reranking would need a model; without one this only works when it is
+        // off.
+        let search = json!({"searches": [{"type": "lex", "query": "starter"}]});
+        let call = rpc("tools/call", json!({"name": "query", "arguments": search}));
+        let found = tokio::time::timeout(Duration::from_secs(10), call)
+            .await
+            .expect("no model involved");
+        let hits = found["structuredContent"]["results"].as_array().unwrap();
+        assert_eq!(hits.len(), 1, "{found}");
+        engine.shutdown().await;
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }

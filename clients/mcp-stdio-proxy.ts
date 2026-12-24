@@ -86,6 +86,11 @@ async function forward(msg: any) {
   }
 }
 
+// The rest fits qmd's tools to how agents use them. mademind's builtin engine
+// does the same itself (src/engine/mcp.rs; keep the texts in step), so this is
+// for its older versions and for the external engine, and leaves alone what is
+// already done.
+
 // qmd's `query` tool defaults to rerank:true (LLM expansion + rerank on CPU,
 // minutes per novel query; many MCP clients time out sooner). Default it to
 // false here so agents get the <1s hybrid path unless they ask for reranking.
@@ -100,12 +105,14 @@ function defaultRerankOff(msg: any) {
 const ALIASES =
   'This is the user\'s notes / knowledge base; they may call it "qmd", "kb", "mademind", "the knowledge base" or "my notes".';
 
+const named = (text: string) => text.includes("they may call it");
+
 // Adjust what the model sees: the real `rerank` default in the query schema,
 // and the aliases in the server instructions and the query tool description.
 function annotate(msg: any) {
   const result = msg?.result;
   if (typeof result?.instructions === "string") {
-    result.instructions = `${ALIASES}\n\n${result.instructions}`;
+    if (!named(result.instructions)) result.instructions = `${ALIASES}\n\n${result.instructions}`;
   } else if (result?.serverInfo && result.instructions === undefined) {
     result.instructions = ALIASES;
   }
@@ -113,9 +120,9 @@ function annotate(msg: any) {
   if (!Array.isArray(tools)) return msg;
   for (const t of tools) {
     if (t?.name !== "query") continue;
-    if (typeof t.description === "string") t.description = `${ALIASES} ${t.description}`;
+    if (typeof t.description === "string" && !named(t.description)) t.description = `${ALIASES} ${t.description}`;
     const r = t.inputSchema?.properties?.rerank;
-    if (!r) continue;
+    if (!r || r.default === false) continue;
     r.default = false;
     r.description =
       "Rerank results using LLM (default: false, <1s hybrid BM25+vector). " +

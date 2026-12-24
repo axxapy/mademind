@@ -8,17 +8,29 @@
 //! instructions for a header built from the latest index status, which the
 //! writer threads refresh after each update and embed. The static rest of
 //! rqmd's text (search syntax, examples, retrieval, tips) is kept as is.
+//!
+//! It also fits the tools to how they are used: `query` doesn't rerank unless
+//! asked to, and the texts name the user's words for these notes. The stdio
+//! proxy (clients/mcp-stdio-proxy.ts) does the same for servers that don't, and
+//! recognises these texts to not add its own on top; keep the two in step.
 
 use std::sync::{Arc, RwLock};
 
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, ListResourceTemplatesResult, ListToolsResult,
-    PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResponse, ServerConfig,
+    PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResponse, ServerConfig, Tool,
 };
 use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{ErrorData as McpError, ServerHandler};
 use rqmd_core::RqmdStore;
 use rqmd_mcp::QmdMcpServer;
+use serde_json::Value;
+
+/// The names users actually say ("search qmd for X"), so agents map them to
+/// these tools.
+const ALIASES: &str = "This is the user's notes / knowledge base; they may call it \"qmd\", \"kb\", \"mademind\", \"the knowledge base\" or \"my notes\".";
+
+const RERANK_DESCRIPTION: &str = "Rerank results using LLM (default: false, <1s hybrid BM25+vector). true = query expansion + CPU rerank, minutes per novel query; use only when a fast query misses.";
 
 /// Latest instructions, shared between the engine's writers and every MCP
 /// session (reads).
@@ -73,16 +85,18 @@ fn render(
     needs_embedding: i64,
     tail: Option<&str>,
 ) -> String {
-    let mut lines = vec![format!(
-        "mademind: search engine over {docs} markdown documents."
-    )];
+    let mut lines = vec![
+        ALIASES.to_string(),
+        String::new(),
+        format!("mademind: search engine over {docs} markdown documents."),
+    ];
     if let Some(ctx) = context {
         lines.push(format!("Context: {ctx}"));
     }
     if !collections.is_empty() {
         lines.push(String::new());
         lines.push(format!(
-            "Collections (scope with `collection` parameter): {}",
+            "Collections (scope with `collections` parameter): {}",
             collections.join(", ")
         ));
         lines.push(
@@ -111,7 +125,25 @@ fn render(
     lines.join("\n")
 }
 
-/// `QmdMcpServer` with `get_info` answering from [`Instructions`].
+/// Describe `query` as [`McpServer::call_tool`] runs it.
+fn annotate(tool: &mut Tool) {
+    if tool.name != "query" {
+        return;
+    }
+    let description = tool.description.as_deref().unwrap_or_default();
+    tool.description = Some(format!("{ALIASES} {description}").into());
+    let rerank = Arc::make_mut(&mut tool.input_schema)
+        .get_mut("properties")
+        .and_then(|p| p.get_mut("rerank"))
+        .and_then(Value::as_object_mut);
+    if let Some(r) = rerank {
+        r.insert("default".into(), false.into());
+        r.insert("description".into(), RERANK_DESCRIPTION.into());
+    }
+}
+
+/// `QmdMcpServer` with `get_info` answering from [`Instructions`], and `query`
+/// not reranking by default.
 #[derive(Clone)]
 pub struct McpServer {
     inner: QmdMcpServer,
@@ -141,14 +173,24 @@ impl ServerHandler for McpServer {
         request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
-        self.inner.list_tools(request, context).await
+        let mut result = self.inner.list_tools(request, context).await?;
+        result.tools.iter_mut().for_each(annotate);
+        Ok(result)
     }
 
     async fn call_tool(
         &self,
-        request: CallToolRequestParams,
+        mut request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
+        // rqmd's default is true: LLM query expansion and reranking on the CPU
+        // take minutes, longer than many clients wait.
+        if request.name == "query" {
+            let args = request.arguments.get_or_insert_default();
+            if args.get("rerank").is_none_or(Value::is_null) {
+                args.insert("rerank".into(), false.into());
+            }
+        }
         self.inner.call_tool(request, context).await
     }
 
@@ -183,9 +225,10 @@ mod tests {
             0,
             Some("Search: ..."),
         );
-        assert!(t.starts_with("mademind: search engine over 256 markdown documents."));
+        assert!(t.starts_with(ALIASES));
+        assert!(t.contains("\nmademind: search engine over 256 markdown documents."));
         assert!(t.contains("Context: notes"));
-        assert!(t.contains("Collections (scope with `collection` parameter): a, b"));
+        assert!(t.contains("Collections (scope with `collections` parameter): a, b"));
         assert!(!t.contains("Note:"));
         assert!(t.ends_with("Search: ..."));
     }
