@@ -30,7 +30,7 @@ jobs:
           # external engine only
           - { name: external-only, flags: --no-default-features }
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
@@ -44,7 +44,7 @@ jobs:
   clients:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
       # The pi extension imports pi's own packages (provided by pi at load
       # time), so only the standalone clients are bundled here.
