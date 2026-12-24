@@ -491,3 +491,43 @@ fn get_hybrid_rrf_weights_boosts_original_query_lists() {
 
     assert_eq!(get_hybrid_rrf_weights(&meta), vec![2.0, 1.0, 2.0]);
 }
+
+#[tokio::test]
+async fn structured_search_ranks_over_all_collections_together() {
+    // One list per sub-query: the best hit of "poor" doesn't get a rank of its
+    // own next to the better ones of "c".
+    let (_t, store) = open_seeded();
+    store.with_connection(|c| {
+        for (collection, path, body) in [
+            ("c", "a2.md", "alpha alpha alpha relevant again".to_string()),
+            ("poor", "p.md", format!("alpha {}", "filler ".repeat(200))),
+        ] {
+            let hash = hash_content(&body);
+            insert_content(c, &hash, &body, &now_rfc3339()).unwrap();
+            insert_document(c, collection, path, path, &hash, "ts", "ts").unwrap();
+        }
+    });
+    let searches = [ExpandedQuery {
+        type_: ExpandedQueryType::Lex,
+        query: "alpha".into(),
+        line: None,
+    }];
+    let search = async |collections: Option<Vec<String>>| -> Vec<String> {
+        let opts = StructuredSearchOptions {
+            collections,
+            skip_rerank: true,
+            ..Default::default()
+        };
+        structured_search(&store, Arc::new(MockLlm::new(4)), &searches, opts)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.file)
+            .collect()
+    };
+    let both = search(Some(vec!["poor".into(), "c".into()])).await;
+    assert_eq!(both.len(), 3);
+    assert_eq!(both[2], "qmd://poor/p.md");
+    assert_eq!(search(Some(vec!["poor".into()])).await, ["qmd://poor/p.md"]);
+    assert!(search(Some(vec![])).await.is_empty());
+}

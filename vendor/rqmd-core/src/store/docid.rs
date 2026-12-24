@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::{Error, Result};
+use super::{CollectionSet, Error, IN_SET, Result, set_param};
 
 /// Short docid: first 6 chars of a SHA-256 hex hash.
 /// Mirrors `getDocid` (`store.ts:1811–1813`).
@@ -54,17 +54,23 @@ pub struct DocumentRef {
     pub hash: String,
 }
 
-/// Look up an active document whose hash begins with `docid`.
-pub fn find_document_by_docid(conn: &Connection, docid: &str) -> Result<Option<DocumentRef>> {
+/// Look up an active document in `collections` whose hash begins with `docid`.
+pub fn find_document_by_docid(
+    conn: &Connection,
+    docid: &str,
+    collections: CollectionSet<'_>,
+) -> Result<Option<DocumentRef>> {
     let normalised = normalize_docid(docid);
     let pattern = format!("{normalised}%");
     let row = conn
         .query_row(
-            r#"SELECT collection || '/' || path AS filepath, hash
-               FROM documents
-               WHERE active = 1 AND hash LIKE ?
-               LIMIT 1"#,
-            params![pattern],
+            &format!(
+                "SELECT d.collection || '/' || d.path AS filepath, d.hash
+                 FROM documents d
+                 WHERE d.active = 1 AND d.hash LIKE ?2 AND {IN_SET}
+                 LIMIT 1"
+            ),
+            params![set_param(collections), pattern],
             |row| {
                 Ok(DocumentRef {
                     filepath: row.get::<_, String>(0)?,

@@ -76,7 +76,7 @@ fn search_fts_filters_by_collection() {
     );
 
     let hits = store
-        .with_connection(|c| search_fts(c, "fox", Some(10), Some("docs")))
+        .with_connection(|c| search_fts(c, "fox", Some(10), Some(&["docs".into()])))
         .unwrap();
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].doc.collection_name, "docs");
@@ -439,4 +439,26 @@ fn search_fts_strong_signal_detection() {
         gap >= STRONG_SIGNAL_MIN_GAP,
         "gap {gap} < {STRONG_SIGNAL_MIN_GAP}"
     );
+}
+
+#[test]
+fn search_fts_finds_a_small_collection_behind_better_hits_elsewhere() {
+    let tmp = NamedTempFile::new().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    for i in 0..250 {
+        insert(&store, "big", &format!("{i}.md"), "Fox", "fox fox fox");
+    }
+    let long = format!("one fox among {}", "many other words ".repeat(50));
+    insert(&store, "small", "a.md", "Animals", &long);
+
+    let find = |collections: Option<&[String]>| {
+        store
+            .with_connection(|c| search_fts(c, "fox", Some(1), collections))
+            .unwrap()
+    };
+    let hits = find(Some(&["small".into()]));
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].doc.collection_name, "small");
+    assert_eq!(find(None)[0].doc.collection_name, "big");
+    assert!(find(Some(&[])).is_empty());
 }

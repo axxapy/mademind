@@ -20,7 +20,7 @@ use rusqlite::{Connection, OptionalExtension, params, params_from_iter};
 use super::context::get_context_for_file;
 use super::docid::get_docid;
 use super::search::{DocumentResult, SearchResult, SearchSource};
-use super::{Error, Result};
+use super::{CollectionSet, Error, IN_SET, Result, set_param};
 
 // ============================================================================
 // Public types
@@ -190,40 +190,30 @@ pub fn get_hashes_for_embedding(
     Ok(rows)
 }
 
-/// Count distinct hashes that still need embedding for `model`, optionally
-/// scoped to one collection. Mirrors TS `getHashesNeedingEmbedding` (1980).
+/// Count distinct hashes in `collections` that still need embedding for
+/// `model`. Mirrors TS `getHashesNeedingEmbedding` (1980).
 pub fn get_hashes_needing_embedding(
     conn: &Connection,
-    collection: Option<&str>,
+    collections: CollectionSet<'_>,
     model: &str,
     fingerprint: &str,
 ) -> Result<i64> {
     let expected_expr = content_vector_expected_chunks_expr(conn)?;
-    let collection_filter = if collection.is_some() {
-        "AND d.collection = ?"
-    } else {
-        ""
-    };
     let sql = format!(
         "SELECT COUNT(DISTINCT d.hash) AS count
          FROM documents d
          LEFT JOIN (
              SELECT hash, model, COUNT(*) AS chunk_count, {expected_expr} AS expected_chunks
              FROM content_vectors
-             WHERE model = ? AND embed_fingerprint = ?
+             WHERE model = ?2 AND embed_fingerprint = ?3
              GROUP BY hash, model, embed_fingerprint
          ) v ON d.hash = v.hash
          WHERE d.active = 1
            AND (v.hash IS NULL OR v.chunk_count < v.expected_chunks)
-           {collection_filter}"
+           AND {IN_SET}"
     );
-    let mut stmt = conn.prepare(&sql)?;
-    let count: i64 = if let Some(c) = collection {
-        stmt.query_row(params![model, fingerprint, c], |r| r.get(0))?
-    } else {
-        stmt.query_row(params![model, fingerprint], |r| r.get(0))?
-    };
-    Ok(count)
+    let bind = params![set_param(collections), model, fingerprint];
+    Ok(conn.query_row(&sql, bind, |r| r.get(0))?)
 }
 
 /// Pending-doc list for batched embedding: sorted by `MIN(path)`, including
@@ -549,7 +539,8 @@ pub fn remove_incomplete_embeddings(
 ///
 /// Returns up to `limit` results, deduped by filepath (keeping the closest
 /// chunk per file), sorted ascending by distance (descending by cosine
-/// similarity score). `k` for the vec0 kNN is `(limit * 3).min(1000)` —
+/// similarity score). Only chunks of active documents in `collections` compete
+/// for the `k` places. `k` for the vec0 kNN is `(limit * 3).min(1000)` —
 /// capped so a large `--limit` does not blow past SQLite's variable limit
 /// in the follow-up `IN (?)` query.
 ///
@@ -558,7 +549,7 @@ pub fn search_vec_with_embedding(
     conn: &Connection,
     embedding: &[f32],
     limit: usize,
-    collection: Option<&str>,
+    collections: CollectionSet<'_>,
 ) -> Result<Vec<SearchResult>> {
     if !vec_table_exists(conn)? {
         return Ok(Vec::new());
@@ -567,12 +558,23 @@ pub fn search_vec_with_embedding(
     // Step 1: kNN on vec0 alone (NO JOINs — vec0 hangs otherwise; TS 3259-3262).
     let k = limit.saturating_mul(3).clamp(1, 1000) as i64;
     let blob: &[u8] = bytemuck::cast_slice(embedding);
-    let mut step1 = conn
-        .prepare("SELECT hash_seq, distance FROM vectors_vec WHERE embedding MATCH ? AND k = ?")?;
-    let vec_rows: Vec<(String, f64)> = step1
-        .query_map(params![blob, k], |row| Ok((row.get(0)?, row.get(1)?)))?
-        .filter_map(|r| r.ok())
-        .collect();
+    // An uncorrelated `IN` on the primary key is no join: vec0 reads the ids
+    // first and ranks only those. The ids come from its own table of them
+    // (vectors_vec_rowids), because one it doesn't have makes it drop the
+    // whole search, and content_vectors is written first (`insert_embedding`).
+    // CROSS JOIN fixes the order: each step is an index lookup this way round.
+    let set = set_param(collections);
+    let mut step1 = conn.prepare(&format!(
+        "SELECT hash_seq, distance FROM vectors_vec
+         WHERE embedding MATCH ?2 AND k = ?3 AND hash_seq IN (
+             SELECT v.id FROM documents d
+             CROSS JOIN content_vectors cv ON cv.hash = d.hash
+             CROSS JOIN vectors_vec_rowids v ON v.id = cv.hash || '_' || cv.seq
+             WHERE d.active = 1 AND {IN_SET})"
+    ))?;
+    let vec_rows = step1
+        .query_map(params![set, blob, k], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<std::result::Result<Vec<(String, f64)>, _>>()?;
     if vec_rows.is_empty() {
         return Ok(Vec::new());
     }
@@ -583,7 +585,7 @@ pub fn search_vec_with_embedding(
     let placeholders = std::iter::repeat_n("?", hash_seqs.len())
         .collect::<Vec<_>>()
         .join(",");
-    let mut sql = format!(
+    let sql = format!(
         "SELECT
             cv.hash || '_' || cv.seq AS hash_seq,
             cv.hash,
@@ -597,17 +599,11 @@ pub fn search_vec_with_embedding(
          FROM content_vectors cv
          JOIN documents d ON d.hash = cv.hash AND d.active = 1
          JOIN content ON content.hash = d.hash
-         WHERE cv.hash || '_' || cv.seq IN ({placeholders})"
+         WHERE {IN_SET} AND cv.hash || '_' || cv.seq IN ({placeholders})"
     );
-    if collection.is_some() {
-        sql.push_str(" AND d.collection = ?");
-    }
 
     let mut step2 = conn.prepare(&sql)?;
-    let mut bind_values: Vec<String> = hash_seqs.clone();
-    if let Some(c) = collection {
-        bind_values.push(c.to_string());
-    }
+    let bind_values = std::iter::once(set).chain(hash_seqs.into_iter().map(Some));
 
     struct VecRow {
         hash_seq: String,
@@ -622,7 +618,7 @@ pub fn search_vec_with_embedding(
     }
 
     let doc_rows: Vec<VecRow> = step2
-        .query_map(params_from_iter(bind_values.iter()), |row| {
+        .query_map(params_from_iter(bind_values), |row| {
             Ok(VecRow {
                 hash_seq: row.get(0)?,
                 hash: row.get(1)?,
@@ -822,7 +818,8 @@ mod tests {
 
         let count = get_hashes_needing_embedding(&store.conn, None, "m", "fp").unwrap();
         assert_eq!(count, 2);
-        let count_scoped = get_hashes_needing_embedding(&store.conn, Some("c"), "m", "fp").unwrap();
+        let count_scoped =
+            get_hashes_needing_embedding(&store.conn, Some(&["c".into()]), "m", "fp").unwrap();
         assert_eq!(count_scoped, 2);
 
         let hashes = get_hashes_for_embedding(&store.conn, "m", "fp").unwrap();
@@ -1096,14 +1093,65 @@ mod tests {
         .unwrap();
 
         let r1 =
-            search_vec_with_embedding(&store.conn, &[1.0, 0.0, 0.0, 0.0], 5, Some("c1")).unwrap();
+            search_vec_with_embedding(&store.conn, &[1.0, 0.0, 0.0, 0.0], 5, Some(&["c1".into()]))
+                .unwrap();
         assert_eq!(r1.len(), 1);
         assert_eq!(r1[0].doc.collection_name, "c1");
 
         let r2 =
-            search_vec_with_embedding(&store.conn, &[1.0, 0.0, 0.0, 0.0], 5, Some("c2")).unwrap();
+            search_vec_with_embedding(&store.conn, &[1.0, 0.0, 0.0, 0.0], 5, Some(&["c2".into()]))
+                .unwrap();
         assert_eq!(r2.len(), 1);
         assert_eq!(r2[0].doc.collection_name, "c2");
+    }
+
+    #[test]
+    fn search_vec_finds_a_small_collection_behind_better_vectors_elsewhere() {
+        let (_t, store) = open_test_store();
+        let c = &store.conn;
+        ensure_vec_table(c, 4).unwrap();
+        let add = |collection: &str, path: &str, hash: &str, vector: &[f32; 4]| {
+            insert_doc(c, collection, path, path, hash);
+            insert_embedding(c, hash, 0, 0, vector, "m", "fp", "ts", 1).unwrap();
+        };
+        for i in 0..100 {
+            add(
+                "big",
+                &format!("{i}.md"),
+                &format!("big{i}"),
+                &[1.0, 0.0, 0.0, 0.0],
+            );
+        }
+        add("small", "a.md", "small1", &[0.5, 0.5, 0.0, 0.0]);
+        add("small", "b.md", "small2", &[0.4, 0.6, 0.0, 0.0]);
+        add("small", "gone.md", "gone", &[1.0, 0.0, 0.0, 0.0]);
+        c.execute("UPDATE documents SET active = 0 WHERE path = 'gone.md'", [])
+            .unwrap();
+        // An embed run writes this row before the vector itself.
+        insert_doc(c, "small", "half.md", "half", "half");
+        c.execute(
+            "INSERT INTO content_vectors (hash, seq, pos, model, embed_fingerprint, total_chunks, embedded_at)
+             VALUES ('half', 0, 0, 'm', 'fp', 1, 'ts')",
+            [],
+        )
+        .unwrap();
+
+        let find = |limit, collections: CollectionSet<'_>| -> Vec<String> {
+            search_vec_with_embedding(c, &[1.0, 0.0, 0.0, 0.0], limit, collections)
+                .unwrap()
+                .into_iter()
+                .map(|r| r.doc.filepath)
+                .collect()
+        };
+        let small = ["small".to_string()];
+        assert_eq!(
+            find(20, Some(&small)),
+            ["qmd://small/a.md", "qmd://small/b.md"]
+        );
+        assert_eq!(find(1, Some(&small)), ["qmd://small/a.md"]);
+        assert!(find(20, Some(&[])).is_empty());
+        assert!(find(20, Some(&["nope".into()])).is_empty());
+        assert_eq!(find(200, None).len(), 102);
     }
 
     #[test]

@@ -7,12 +7,12 @@
 //! The vector-search half (`searchVec`, `getEmbedding`) is LLM-using and
 //! deliberately out of scope this pass.
 
-use rusqlite::{Connection, types::Value};
+use rusqlite::{Connection, params};
 
 use super::context::get_context_for_file;
 use super::docid::get_docid;
 use super::schema::{contains_cjk, sanitize_fts5_phrase, sanitize_fts5_term};
-use super::{Error, Result};
+use super::{CollectionSet, Error, IN_SET, Result, set_param};
 
 // ============================================================================
 // Result types (TS lines 1795–1969)
@@ -251,31 +251,29 @@ pub fn validate_semantic_query(query: &str) -> Result<()> {
 // ============================================================================
 
 /// Run a BM25 lexical search via FTS5. Returns hits ordered by relevance
-/// (higher score = better).
+/// (higher score = better). Only documents in `collections` compete for the
+/// `limit` places. (BM25's word statistics still cover the whole index.)
 pub fn search_fts(
     conn: &Connection,
     query: &str,
     limit: Option<usize>,
-    collection_name: Option<&str>,
+    collections: CollectionSet<'_>,
 ) -> Result<Vec<SearchResult>> {
     let Some(fts_query) = build_fts5_query(query) else {
         return Ok(Vec::new());
     };
 
     let limit = limit.unwrap_or(20);
-    let fts_limit = if collection_name.is_some() {
-        limit * 10
-    } else {
-        limit
-    };
-
-    let mut sql = format!(
+    // CROSS JOIN keeps the FTS table outermost: one MATCH, then a lookup by id
+    // for each matching row.
+    let sql = format!(
         r#"WITH fts_matches AS (
-               SELECT rowid, bm25(documents_fts, 1.5, 4.0, 1.0) AS bm25_score
+               SELECT d.id, bm25(documents_fts, 1.5, 4.0, 1.0) AS bm25_score
                FROM documents_fts
-               WHERE documents_fts MATCH ?
+               CROSS JOIN documents d ON d.id = documents_fts.rowid
+               WHERE documents_fts MATCH ?2 AND d.active = 1 AND {IN_SET}
                ORDER BY bm25_score ASC
-               LIMIT {fts_limit}
+               LIMIT ?3
            )
            SELECT
                'qmd://' || d.collection || '/' || d.path AS filepath,
@@ -285,22 +283,15 @@ pub fn search_fts(
                d.hash,
                fm.bm25_score
            FROM fts_matches fm
-           JOIN documents d ON d.id = fm.rowid
+           JOIN documents d ON d.id = fm.id
            JOIN content ON content.hash = d.hash
-           WHERE d.active = 1"#,
+           ORDER BY fm.bm25_score ASC"#,
     );
-
-    let mut bind: Vec<Value> = vec![Value::Text(fts_query)];
-    if let Some(c) = collection_name {
-        sql.push_str(" AND d.collection = ?");
-        bind.push(Value::Text(c.to_string()));
-    }
-    sql.push_str(" ORDER BY fm.bm25_score ASC LIMIT ?");
-    bind.push(Value::Integer(limit as i64));
+    let bind = params![set_param(collections), fts_query, limit as i64];
 
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt
-        .query_map(rusqlite::params_from_iter(bind.iter()), |row| {
+        .query_map(bind, |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,

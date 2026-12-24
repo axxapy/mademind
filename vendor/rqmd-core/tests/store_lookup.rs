@@ -49,7 +49,7 @@ fn add_collection(store: &Store, name: &str, path: &str) {
 
 fn find(store: &Store, name: &str, include_body: bool) -> FindDocumentOutcome {
     store
-        .with_connection(|c| find_document(c, name, FindDocumentOptions { include_body }))
+        .with_connection(|c| find_document(c, name, FindDocumentOptions { include_body }, None))
         .unwrap()
 }
 
@@ -251,7 +251,7 @@ fn find_many(
     opts: FindDocumentsOptions,
 ) -> rqmd_core::store::lookup::FindDocumentsResult {
     store
-        .with_connection(|c| find_documents(c, pattern, opts))
+        .with_connection(|c| find_documents(c, pattern, opts, None))
         .unwrap()
 }
 
@@ -368,7 +368,7 @@ fn find_similar_files_finds_similar_paths() {
     insert(&store, "docs", "docs/readmi.md", "R", "b"); // typo
 
     let similar = store
-        .with_connection(|c| find_similar_files(c, "docs/readme.md", Some(3), Some(5)))
+        .with_connection(|c| find_similar_files(c, "docs/readme.md", Some(3), Some(5), None))
         .unwrap();
     assert!(similar.contains(&"docs/readme.md".to_string()));
 }
@@ -380,7 +380,7 @@ fn find_similar_files_respects_max_distance() {
     insert(&store, "docs", "xyz.md", "X", "b"); // very different
 
     let similar = store
-        .with_connection(|c| find_similar_files(c, "abc.md", Some(1), Some(5)))
+        .with_connection(|c| find_similar_files(c, "abc.md", Some(1), Some(5), None))
         .unwrap();
     assert!(similar.contains(&"abc.md".to_string()));
     assert!(!similar.contains(&"xyz.md".to_string()));
@@ -394,7 +394,7 @@ fn match_files_by_glob_matches_patterns() {
     insert(&store, "docs", "docs/readme.md", "R", "c");
 
     let matches = store
-        .with_connection(|c| match_files_by_glob(c, "journals/*.md"))
+        .with_connection(|c| match_files_by_glob(c, "journals/*.md", None))
         .unwrap();
     assert_eq!(matches.len(), 2);
     assert!(
@@ -411,7 +411,7 @@ fn match_files_by_glob_matches_collection_path_patterns() {
     insert(&store, "mycoll", "changelog.md", "C", "b");
 
     let matches = store
-        .with_connection(|c| match_files_by_glob(c, "mycoll/*.md"))
+        .with_connection(|c| match_files_by_glob(c, "mycoll/*.md", None))
         .unwrap();
     assert_eq!(matches.len(), 2);
 }
@@ -424,7 +424,66 @@ fn match_files_by_glob_matches_brace_expansion() {
     insert(&store, "mycoll", "license.md", "L", "c");
 
     let matches = store
-        .with_connection(|c| match_files_by_glob(c, "mycoll/{readme,changelog}.md"))
+        .with_connection(|c| match_files_by_glob(c, "mycoll/{readme,changelog}.md", None))
         .unwrap();
     assert_eq!(matches.len(), 2);
+}
+
+// ============================================================================
+// Collection sets
+// ============================================================================
+
+#[test]
+fn lookups_do_not_see_other_collections() {
+    let (_t, store) = open();
+    add_collection(&store, "mine", "/srv/mine");
+    add_collection(&store, "not-mine", "/srv/not-mine");
+    let hash = insert(&store, "not-mine", "same.md", "Copy", "one text twice");
+    insert(&store, "mine", "same.md", "Copy", "one text twice");
+    insert(&store, "not-mine", "secret.md", "S", "secret");
+    let mine = ["mine".to_string()];
+    let find = |name: &str, set: Option<&[String]>| {
+        let found = store
+            .with_connection(|c| find_document(c, name, FindDocumentOptions::default(), set))
+            .unwrap();
+        match found {
+            FindDocumentOutcome::Found(d) => Ok(d.filepath),
+            FindDocumentOutcome::NotFound(n) => Err(n.similar_files),
+        }
+    };
+    let docid = &hash[..6];
+    for name in [docid, "same.md", "/srv/mine/same.md", "mine/same.md"] {
+        assert_eq!(find(name, Some(&mine)).unwrap(), "qmd://mine/same.md");
+    }
+    for name in [
+        "secret.md",
+        "secre.md",
+        "qmd://not-mine/secret.md",
+        "/srv/not-mine/secret.md",
+    ] {
+        let similar = find(name, Some(&mine)).unwrap_err();
+        assert!(!similar.iter().any(|s| s.contains("secret")), "{similar:?}");
+    }
+    assert!(find(docid, Some(&[])).is_err());
+    // "mine/same.md" also ends "not-mine/same.md": a docid names one of them.
+    let theirs = ["not-mine".to_string()];
+    assert_eq!(
+        find(docid, Some(&theirs)).unwrap(),
+        "qmd://not-mine/same.md"
+    );
+
+    let many = |pattern: &str| {
+        store
+            .with_connection(|c| {
+                find_documents(c, pattern, FindDocumentsOptions::default(), Some(&mine))
+            })
+            .unwrap()
+    };
+    assert_eq!(many("*.md").docs.len(), 1);
+    let listed = many("same.md, secret.md");
+    assert_eq!(listed.docs.len(), 1);
+    assert_eq!(
+        listed.errors,
+        ["File not found: secret.md (did you mean: same.md?)"]
+    );
 }

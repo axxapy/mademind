@@ -67,7 +67,7 @@ impl std::fmt::Debug for SearchHooks {
 
 #[derive(Debug, Default, Clone)]
 pub struct HybridQueryOptions {
-    pub collection: Option<String>,
+    pub collections: Option<Vec<String>>,
     pub limit: Option<usize>,
     pub min_score: Option<f64>,
     pub candidate_limit: Option<usize>,
@@ -103,7 +103,7 @@ pub async fn hybrid_query(
     let limit = options.limit.unwrap_or(10);
     let min_score = options.min_score.unwrap_or(0.0);
     let candidate_limit = options.candidate_limit.unwrap_or(RERANK_CANDIDATE_LIMIT);
-    let collection = options.collection.as_deref();
+    let collections = options.collections.as_deref();
     let explain = options.explain;
     // Normalize empty intent to `None` (qmd treats "" as falsy via `intent ?`
     // / `!intent`); keeps it out of `expand_query`'s cache key too.
@@ -122,7 +122,7 @@ pub async fn hybrid_query(
     let has_vectors = has_vector_index(store)?;
 
     // Step 1: BM25 probe.
-    let initial_fts = store.with_connection(|c| search_fts(c, query, Some(20), collection))?;
+    let initial_fts = store.with_connection(|c| search_fts(c, query, Some(20), collections))?;
     let top_score = initial_fts.first().map(|r| r.score).unwrap_or(0.0);
     let second_score = initial_fts.get(1).map(|r| r.score).unwrap_or(0.0);
     let has_strong_signal = intent.is_none()
@@ -165,7 +165,7 @@ pub async fn hybrid_query(
     for q in &expanded {
         if matches!(q.type_, ExpandedQueryType::Lex) {
             let results =
-                store.with_connection(|c| search_fts(c, &q.query, Some(20), collection))?;
+                store.with_connection(|c| search_fts(c, &q.query, Some(20), collections))?;
             if !results.is_empty() {
                 for r in &results {
                     docid_map.insert(r.doc.filepath.clone(), r.doc.docid.clone());
@@ -223,7 +223,7 @@ pub async fn hybrid_query(
                 continue;
             };
             let vec_results = store.with_connection(|c| {
-                search_vec_with_embedding(c, &emb.embedding, 20, collection)
+                search_vec_with_embedding(c, &emb.embedding, 20, collections)
             })?;
             if !vec_results.is_empty() {
                 for r in &vec_results {

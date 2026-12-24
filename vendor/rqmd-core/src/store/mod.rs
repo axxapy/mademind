@@ -58,6 +58,22 @@ pub const RERANK_CANDIDATE_LIMIT: usize = 40;
 pub const INTENT_WEIGHT_CHUNK: f64 = 0.5;
 
 // ============================================================================
+// Collection sets
+// ============================================================================
+
+/// The collections a lookup may see: `None` = all, an empty set = none.
+pub type CollectionSet<'a> = Option<&'a [String]>;
+
+/// SQL condition: the document `d` is in the set bound to `?1`
+/// (see [`set_param`]).
+pub(crate) const IN_SET: &str = "(?1 IS NULL OR d.collection IN (SELECT value FROM json_each(?1)))";
+
+/// `set` as the parameter that [`IN_SET`] expects.
+pub(crate) fn set_param(set: CollectionSet<'_>) -> Option<String> {
+    set.map(|names| serde_json::json!(names).to_string())
+}
+
+// ============================================================================
 // Errors
 // ============================================================================
 
@@ -221,8 +237,13 @@ impl Store {
     }
 
     /// See [`status::get_status`].
-    pub fn get_status(&self, model: &str, fingerprint: &str) -> Result<status::IndexStatus> {
-        status::get_status(&self.conn, model, fingerprint)
+    pub fn get_status(
+        &self,
+        model: &str,
+        fingerprint: &str,
+        collections: CollectionSet<'_>,
+    ) -> Result<status::IndexStatus> {
+        status::get_status(&self.conn, model, fingerprint, collections)
     }
 
     /// See [`status::get_index_health`].
@@ -237,10 +258,10 @@ impl Store {
     /// See [`embeddings::get_hashes_needing_embedding`].
     pub fn get_hashes_needing_embedding(
         &self,
-        collection: Option<&str>,
+        collections: CollectionSet<'_>,
         model: &str,
         fingerprint: &str,
     ) -> Result<i64> {
-        embeddings::get_hashes_needing_embedding(&self.conn, collection, model, fingerprint)
+        embeddings::get_hashes_needing_embedding(&self.conn, collections, model, fingerprint)
     }
 }

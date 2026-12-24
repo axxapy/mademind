@@ -25,7 +25,7 @@ use super::hybrid::{SearchHooks, has_vector_index};
 
 #[derive(Debug, Default, Clone)]
 pub struct VectorSearchOptions {
-    pub collection: Option<String>,
+    pub collections: Option<Vec<String>>,
     pub limit: Option<usize>,
     pub min_score: Option<f64>,
     pub intent: Option<String>,
@@ -53,7 +53,7 @@ pub async fn vector_search_query(
 ) -> Result<Vec<VectorSearchResult>> {
     let limit = options.limit.unwrap_or(10);
     let min_score = options.min_score.unwrap_or(0.3);
-    let collection = options.collection.as_deref();
+    let collections = options.collections.as_deref();
     // Normalize empty intent to `None` (qmd treats "" as falsy via `intent ?`).
     let intent = options.intent.as_deref().filter(|i| !i.is_empty());
 
@@ -102,8 +102,9 @@ pub async fn vector_search_query(
         let Some(Some(emb)) = embeddings.get(i) else {
             continue;
         };
-        let results = store
-            .with_connection(|c| search_vec_with_embedding(c, &emb.embedding, limit, collection))?;
+        let results = store.with_connection(|c| {
+            search_vec_with_embedding(c, &emb.embedding, limit, collections)
+        })?;
         for r in results {
             let body = r.doc.body.clone().unwrap_or_default();
             let entry = accum

@@ -69,7 +69,7 @@ impl Instructions {
         let Ok(mut current) = self.0.write() else {
             return;
         };
-        let Ok(status) = store.status() else { return };
+        let Ok(status) = store.status(None) else { return };
         let context = store.get_global_context().ok().flatten();
         let names: Vec<&str> = status.collections.iter().map(|c| c.name.as_str()).collect();
         *current = Some(render(

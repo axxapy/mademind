@@ -236,10 +236,10 @@ fn lazy_llm_not_constructed_for_non_llm_ops() {
     store.list_collections().unwrap();
     assert!(!store.llm_initialized(), "list_collections triggered LLM");
 
-    store.get("a.md", false).ok();
+    store.get("a.md", false, None).ok();
     assert!(!store.llm_initialized(), "get triggered LLM");
 
-    store.multi_get("*.md", false, None).ok();
+    store.multi_get("*.md", false, None, None).ok();
     assert!(!store.llm_initialized(), "multi_get triggered LLM");
 
     // resolved_models reads config; never instantiates LLM.
@@ -353,7 +353,7 @@ async fn get_after_update_returns_document() {
         .unwrap();
     store.update(UpdateOptions::default()).await.unwrap();
 
-    let outcome = store.get("a.md", true).expect("get");
+    let outcome = store.get("a.md", true, None).expect("get");
     match outcome {
         FindDocumentOutcome::Found(doc) => {
             assert_eq!(doc.title, "Alpha");
@@ -1098,7 +1098,7 @@ async fn search_lex_with_collection_filter() {
     )
     .await;
     let results = store
-        .search_lex("authentication", None, Some("notes"))
+        .search_lex("authentication", None, Some(&["notes".into()]))
         .unwrap();
     for r in &results {
         assert_eq!(r.doc.collection_name, "notes");
@@ -1146,7 +1146,7 @@ async fn get_retrieves_a_document_by_path() {
     let ws = TempDir::new().unwrap();
     let fx = make_sdk_fixture();
     let store = open_indexed(&ws, vec![("docs", docs_dir(&fx))]).await;
-    match store.get("qmd://docs/auth.md", false).unwrap() {
+    match store.get("qmd://docs/auth.md", false, None).unwrap() {
         FindDocumentOutcome::Found(d) => {
             assert_eq!(d.title, "Authentication");
             assert_eq!(d.collection_name, "docs");
@@ -1160,7 +1160,7 @@ async fn get_with_include_body_returns_body() {
     let ws = TempDir::new().unwrap();
     let fx = make_sdk_fixture();
     let store = open_indexed(&ws, vec![("docs", docs_dir(&fx))]).await;
-    match store.get("qmd://docs/auth.md", true).unwrap() {
+    match store.get("qmd://docs/auth.md", true, None).unwrap() {
         FindDocumentOutcome::Found(d) => {
             assert!(d.body.unwrap().contains("JWT tokens"));
         }
@@ -1174,7 +1174,7 @@ async fn get_returns_not_found_for_missing_document() {
     let fx = make_sdk_fixture();
     let store = open_indexed(&ws, vec![("docs", docs_dir(&fx))]).await;
     assert!(matches!(
-        store.get("qmd://docs/nonexistent.md", false).unwrap(),
+        store.get("qmd://docs/nonexistent.md", false, None).unwrap(),
         FindDocumentOutcome::NotFound(_)
     ));
 }
@@ -1184,11 +1184,11 @@ async fn get_by_docid() {
     let ws = TempDir::new().unwrap();
     let fx = make_sdk_fixture();
     let store = open_indexed(&ws, vec![("docs", docs_dir(&fx))]).await;
-    let docid = match store.get("qmd://docs/readme.md", false).unwrap() {
+    let docid = match store.get("qmd://docs/readme.md", false, None).unwrap() {
         FindDocumentOutcome::Found(d) => d.docid,
         FindDocumentOutcome::NotFound(_) => panic!("expected Found"),
     };
-    match store.get(&docid, false).unwrap() {
+    match store.get(&docid, false, None).unwrap() {
         FindDocumentOutcome::Found(d) => assert_eq!(d.docid, docid),
         FindDocumentOutcome::NotFound(_) => panic!("expected Found via docid"),
     }
@@ -1199,7 +1199,7 @@ async fn multi_get_retrieves_multiple_documents() {
     let ws = TempDir::new().unwrap();
     let fx = make_sdk_fixture();
     let store = open_indexed(&ws, vec![("docs", docs_dir(&fx))]).await;
-    let bundle = store.multi_get("docs/*.md", false, None).unwrap();
+    let bundle = store.multi_get("docs/*.md", false, None, None).unwrap();
     assert!(!bundle.docs.is_empty());
 }
 
@@ -1212,7 +1212,7 @@ fn get_status_returns_valid_structure() {
     let ws = TempDir::new().unwrap();
     let fx = make_sdk_fixture();
     let store = open_inline_with(db(&ws), vec![("docs", docs_dir(&fx))]);
-    let status = store.status().unwrap();
+    let status = store.status(None).unwrap();
     // Fresh (no update) — zero documents, nothing pending embedding.
     assert_eq!(status.total_documents, 0);
     assert_eq!(status.needs_embedding, 0);
@@ -1234,7 +1234,7 @@ fn fresh_store_has_zero_documents() {
     let ws = TempDir::new().unwrap();
     let fx = make_sdk_fixture();
     let store = open_inline_with(db(&ws), vec![("docs", docs_dir(&fx))]);
-    assert_eq!(store.status().unwrap().total_documents, 0);
+    assert_eq!(store.status(None).unwrap().total_documents, 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -1376,7 +1376,7 @@ async fn reopen_store_with_just_db_path_after_config_update() {
         })
         .unwrap();
         s1.update(UpdateOptions::default()).await.unwrap();
-        assert_eq!(s1.status().unwrap().total_documents, 6);
+        assert_eq!(s1.status(None).unwrap().total_documents, 6);
         s1.close().await;
     }
 
@@ -1398,7 +1398,7 @@ async fn reopen_store_with_just_db_path_after_config_update() {
         s2.get_global_context().unwrap(),
         Some("Test knowledge base".to_string())
     );
-    assert_eq!(s2.status().unwrap().total_documents, 6);
+    assert_eq!(s2.status(None).unwrap().total_documents, 6);
 }
 
 #[test]

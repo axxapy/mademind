@@ -45,7 +45,9 @@ fn empty_database_search_returns_empty() {
     let (_t, store) = open();
     assert!(search(&store, "anything").is_empty());
     let outcome = store
-        .with_connection(|c| find_document(c, "nonexistent.md", FindDocumentOptions::default()))
+        .with_connection(|c| {
+            find_document(c, "nonexistent.md", FindDocumentOptions::default(), None)
+        })
         .unwrap();
     assert!(matches!(outcome, FindDocumentOutcome::NotFound(_)));
 }
@@ -77,6 +79,7 @@ fn handles_unicode_content() {
                 c,
                 "qmd://docs/unicode.md",
                 FindDocumentOptions { include_body: true },
+                None,
             )
         })
         .unwrap();
@@ -95,7 +98,12 @@ fn handles_special_characters_in_paths() {
     insert(&store, "docs", "file with spaces.md", "Spaced", "Content");
     let outcome = store
         .with_connection(|c| {
-            find_document(c, "file with spaces.md", FindDocumentOptions::default())
+            find_document(
+                c,
+                "file with spaces.md",
+                FindDocumentOptions::default(),
+                None,
+            )
         })
         .unwrap();
     assert!(matches!(outcome, FindDocumentOutcome::Found(_)));

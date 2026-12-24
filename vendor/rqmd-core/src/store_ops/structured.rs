@@ -33,6 +33,7 @@ use super::{Error, Result};
 
 #[derive(Debug, Default, Clone)]
 pub struct StructuredSearchOptions {
+    /// `None` = all, an empty list = none.
     pub collections: Option<Vec<String>>,
     pub limit: Option<usize>,
     pub min_score: Option<f64>,
@@ -59,7 +60,7 @@ pub async fn structured_search(
     let skip_rerank = options.skip_rerank;
     let hooks = &options.hooks;
     let chunk_strategy = options.chunk_strategy.unwrap_or(ChunkStrategy::Auto);
-    let collections = options.collections.clone();
+    let collections = options.collections.as_deref();
 
     if searches.is_empty() {
         return Ok(Vec::new());
@@ -90,6 +91,10 @@ pub async fn structured_search(
         }
     }
 
+    if collections.is_some_and(|c| c.is_empty()) {
+        return Ok(Vec::new());
+    }
+
     let embed_model = resolve_embed_model(None);
     let rerank_model = resolve_rerank_model(None);
 
@@ -98,32 +103,28 @@ pub async fn structured_search(
     let mut docid_map: HashMap<String, String> = HashMap::new();
     let has_vectors = has_vector_index(store)?;
 
-    // `None` collection → search across all collections (single iter with None);
-    // `Some([c1, c2])` → fan out per collection.
-    let collection_iter: Vec<Option<String>> = match collections {
-        Some(list) if !list.is_empty() => list.into_iter().map(Some).collect(),
-        _ => vec![None],
-    };
+    // Each sub-query runs once over the whole set and gives one ranked list. A
+    // list per collection would make the best hit of each a rank-1 hit in the
+    // fusion, however poor it is. One list may have to fill all the candidates.
+    let list_limit = candidate_limit.clamp(20, 100);
 
     // Step 1: FTS for lex searches.
     for s in searches {
         if !matches!(s.type_, ExpandedQueryType::Lex) {
             continue;
         }
-        for coll in &collection_iter {
-            let results =
-                store.with_connection(|c| search_fts(c, &s.query, Some(20), coll.as_deref()))?;
-            if !results.is_empty() {
-                for r in &results {
-                    docid_map.insert(r.doc.filepath.clone(), r.doc.docid.clone());
-                }
-                ranked_lists.push(results.iter().map(to_ranked).collect());
-                ranked_meta.push(RankedListMeta {
-                    source: SearchSource::Fts,
-                    query_type: QueryType::Lex,
-                    query: s.query.clone(),
-                });
+        let results =
+            store.with_connection(|c| search_fts(c, &s.query, Some(list_limit), collections))?;
+        if !results.is_empty() {
+            for r in &results {
+                docid_map.insert(r.doc.filepath.clone(), r.doc.docid.clone());
             }
+            ranked_lists.push(results.iter().map(to_ranked).collect());
+            ranked_meta.push(RankedListMeta {
+                source: SearchSource::Fts,
+                query_type: QueryType::Lex,
+                query: s.query.clone(),
+            });
         }
     }
 
@@ -160,24 +161,22 @@ pub async fn structured_search(
                 let Some(Some(emb)) = embeddings.get(i) else {
                     continue;
                 };
-                for coll in &collection_iter {
-                    let results = store.with_connection(|c| {
-                        search_vec_with_embedding(c, &emb.embedding, 20, coll.as_deref())
-                    })?;
-                    if !results.is_empty() {
-                        for r in &results {
-                            docid_map.insert(r.doc.filepath.clone(), r.doc.docid.clone());
-                        }
-                        ranked_lists.push(results.iter().map(to_ranked).collect());
-                        ranked_meta.push(RankedListMeta {
-                            source: SearchSource::Vec,
-                            query_type: match s.type_ {
-                                ExpandedQueryType::Vec => QueryType::Vec,
-                                _ => QueryType::Hyde,
-                            },
-                            query: s.query.clone(),
-                        });
+                let results = store.with_connection(|c| {
+                    search_vec_with_embedding(c, &emb.embedding, list_limit, collections)
+                })?;
+                if !results.is_empty() {
+                    for r in &results {
+                        docid_map.insert(r.doc.filepath.clone(), r.doc.docid.clone());
                     }
+                    ranked_lists.push(results.iter().map(to_ranked).collect());
+                    ranked_meta.push(RankedListMeta {
+                        source: SearchSource::Vec,
+                        query_type: match s.type_ {
+                            ExpandedQueryType::Vec => QueryType::Vec,
+                            _ => QueryType::Hyde,
+                        },
+                        query: s.query.clone(),
+                    });
                 }
             }
         }

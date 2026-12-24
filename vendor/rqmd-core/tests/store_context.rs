@@ -125,6 +125,7 @@ fn find_document_includes_hierarchical_contexts() {
                 c,
                 "qmd://archive/podcasts/external/2024-jan-interview.md",
                 FindDocumentOptions::default(),
+                None,
             )
         })
         .unwrap();

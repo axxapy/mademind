@@ -50,8 +50,6 @@ use crate::llm::pull::inspect_cached_model;
 use crate::llm::session::{LlmSession, LlmSessionOptions};
 use crate::llm::traits::Llm;
 use crate::llm::types::{EmbedOptions as LlmEmbedOptions, ModelResolutionConfig};
-use crate::store::DEFAULT_MULTI_GET_MAX_BYTES;
-use crate::store::Store;
 use crate::store::cache::clear_cache;
 use crate::store::chunking::ChunkStrategy;
 use crate::store::context::{CollectionListing, list_collections as store_list_collections};
@@ -73,6 +71,7 @@ use crate::store::store_config::{
     get_store_contexts, get_store_global_context, remove_store_context, rename_store_collection,
     set_store_global_context, sync_config_to_db, update_store_context, upsert_store_collection,
 };
+use crate::store::{CollectionSet, DEFAULT_MULTI_GET_MAX_BYTES, Store};
 use crate::store_ops::chunk_tokens::chunk_document_by_tokens;
 use crate::store_ops::{
     EmbedOptions, EmbedResult, ExpandedQuery, HybridQueryOptions, HybridQueryResult, SearchHooks,
@@ -148,7 +147,9 @@ pub struct SearchOptions {
     pub intent: Option<String>,
     /// `None` defaults to `true` (rerank on).
     pub rerank: Option<bool>,
+    /// Added to `collections`.
     pub collection: Option<String>,
+    /// `None` (and no `collection`) = all, an empty list = none.
     pub collections: Option<Vec<String>>,
     pub limit: Option<usize>,
     pub candidate_limit: Option<usize>,
@@ -373,7 +374,7 @@ pub struct VectorSampleFailure {
 /// See module docs for usage and the lifecycle warning.
 pub struct RqmdStore {
     inner: Store,
-    llm: OnceLock<Arc<LlamaCpp>>,
+    llm: OnceLock<Arc<dyn Llm>>,
     llm_config: LlamaCppConfig,
     config: Option<Config>,
 }
@@ -463,10 +464,16 @@ impl RqmdStore {
     /// Lazily construct (or fetch) the LLM. First call instantiates
     /// [`LlamaCpp`] from the stored config; subsequent calls hand back a
     /// cloned `Arc`.
-    fn llm(&self) -> Arc<LlamaCpp> {
+    fn llm(&self) -> Arc<dyn Llm> {
         self.llm
             .get_or_init(|| Arc::new(LlamaCpp::new(self.llm_config.clone())))
             .clone()
+    }
+
+    /// Use `llm` instead of llama.cpp (a stub in tests). No effect once a model
+    /// was needed.
+    pub fn set_llm(&self, llm: Arc<dyn Llm>) {
+        let _ = self.llm.set(llm);
     }
 
     /// `true` if the LLM has been instantiated (e.g. after `search` /
@@ -485,13 +492,10 @@ impl RqmdStore {
         if opts.query.is_none() && opts.queries.is_none() {
             return Err(Error::MissingSearchQuery);
         }
-        // Concat single + plural collection inputs, mirroring TS
-        // `index.ts:391-395`.
-        let collections: Vec<String> = opts
-            .collection
-            .into_iter()
-            .chain(opts.collections.unwrap_or_default())
-            .collect();
+        let mut collections = opts.collections;
+        if let Some(one) = opts.collection {
+            collections.get_or_insert_default().push(one);
+        }
         let skip_rerank = opts.rerank == Some(false);
         let llm: Arc<dyn Llm> = self.llm();
 
@@ -501,7 +505,7 @@ impl RqmdStore {
                 llm,
                 &queries,
                 StructuredSearchOptions {
-                    collections: (!collections.is_empty()).then_some(collections),
+                    collections,
                     limit: opts.limit,
                     min_score: opts.min_score,
                     explain: opts.explain,
@@ -516,14 +520,12 @@ impl RqmdStore {
             return Ok(res);
         }
 
-        // TS-parity: `hybrid` accepts only a single collection. TS
-        // `index.ts:413-414` takes `collections[0]` and silently drops the rest.
         let res = hybrid_query(
             &self.inner,
             llm,
             &opts.query.expect("checked above"),
             HybridQueryOptions {
-                collection: collections.into_iter().next(),
+                collections,
                 limit: opts.limit,
                 min_score: opts.min_score,
                 explain: opts.explain,
@@ -544,11 +546,11 @@ impl RqmdStore {
         &self,
         query: &str,
         limit: Option<usize>,
-        collection: Option<&str>,
+        collections: CollectionSet<'_>,
     ) -> Result<Vec<SearchResult>> {
         Ok(self
             .inner
-            .with_connection(|c| search_fts(c, query, limit, collection))?)
+            .with_connection(|c| search_fts(c, query, limit, collections))?)
     }
 
     /// Single-vector similarity search (embed-and-search, no expansion,
@@ -558,7 +560,7 @@ impl RqmdStore {
         &self,
         query: &str,
         limit: Option<usize>,
-        collection: Option<&str>,
+        collections: CollectionSet<'_>,
     ) -> Result<Vec<SearchResult>> {
         let llm: Arc<dyn Llm> = self.llm();
         let embed_model = resolve_embed_model(None);
@@ -569,7 +571,7 @@ impl RqmdStore {
             query,
             &embed_model,
             limit,
-            collection,
+            collections,
             None,
         )
         .await?;
@@ -607,9 +609,19 @@ impl RqmdStore {
     /// Look up a single document by path, virtual path (`qmd://...`), or
     /// docid. Returns [`FindDocumentOutcome::NotFound`] with similar
     /// filenames on miss.
-    pub fn get(&self, path_or_docid: &str, include_body: bool) -> Result<FindDocumentOutcome> {
+    pub fn get(
+        &self,
+        path_or_docid: &str,
+        include_body: bool,
+        collections: CollectionSet<'_>,
+    ) -> Result<FindDocumentOutcome> {
         Ok(self.inner.with_connection(|c| {
-            find_document(c, path_or_docid, FindDocumentOptions { include_body })
+            find_document(
+                c,
+                path_or_docid,
+                FindDocumentOptions { include_body },
+                collections,
+            )
         })?)
     }
 
@@ -620,8 +632,9 @@ impl RqmdStore {
         path_or_docid: &str,
         from_line: Option<usize>,
         max_lines: Option<usize>,
+        collections: CollectionSet<'_>,
     ) -> Result<Option<String>> {
-        let outcome = self.get(path_or_docid, false)?;
+        let outcome = self.get(path_or_docid, false, collections)?;
         let virtual_path = match outcome {
             FindDocumentOutcome::Found(d) => d.filepath,
             FindDocumentOutcome::NotFound(_) => return Ok(None),
@@ -637,6 +650,7 @@ impl RqmdStore {
         pattern: &str,
         include_body: bool,
         max_bytes: Option<usize>,
+        collections: CollectionSet<'_>,
     ) -> Result<MultiGetBundle> {
         let options = FindDocumentsOptions {
             include_body,
@@ -644,7 +658,7 @@ impl RqmdStore {
         };
         Ok(self
             .inner
-            .with_connection(|c| find_documents(c, pattern, options))?)
+            .with_connection(|c| find_documents(c, pattern, options, collections))?)
     }
 
     // ── Collection CRUD ─────────────────────────────────────────────────
@@ -859,11 +873,11 @@ impl RqmdStore {
 
     // ── Health ──────────────────────────────────────────────────────────
 
-    /// Index status: total documents, embeddings needed, etc.
-    pub fn status(&self) -> Result<IndexStatus> {
+    /// Status of `collections`: total documents, embeddings needed, etc.
+    pub fn status(&self, collections: CollectionSet<'_>) -> Result<IndexStatus> {
         let model = self.resolved_models().embed;
         let fingerprint = crate::llm::embedding_fingerprint(&model);
-        Ok(self.inner.get_status(&model, &fingerprint)?)
+        Ok(self.inner.get_status(&model, &fingerprint, collections)?)
     }
 
     /// Index health summary (stale-embedding age, etc.).
@@ -1429,7 +1443,7 @@ fn collect_device_info() -> (String, bool, Option<String>, Vec<DeviceInfo>) {
 /// the four skip reasons.
 async fn run_vector_sample_check(
     store: &Store,
-    llm: Arc<LlamaCpp>,
+    llm: Arc<dyn Llm>,
     model: &str,
     fingerprint: &str,
     timeout: Duration,

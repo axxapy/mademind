@@ -388,7 +388,7 @@ fn get(store: &RqmdStore, args: GetArgs) -> Result<CallToolResult, McpError> {
         None => split_line_suffix(&args.file),
     };
     let from_line = from_line.map(|n| n.max(1));
-    let found = match store.get(path, false).map_err(internal)? {
+    let found = match store.get(path, false, None).map_err(internal)? {
         FindDocumentOutcome::Found(d) => d,
         FindDocumentOutcome::NotFound(nf) => {
             let mut msg = format!("Document not found: {}", args.file);
@@ -402,7 +402,7 @@ fn get(store: &RqmdStore, args: GetArgs) -> Result<CallToolResult, McpError> {
         }
     };
     let mut text = store
-        .get_document_body(&found.filepath, from_line, args.max_lines)
+        .get_document_body(&found.filepath, from_line, args.max_lines, None)
         .map_err(internal)?
         .unwrap_or_default();
     if args.line_numbers {
@@ -432,7 +432,7 @@ fn multi_get(store: &RqmdStore, args: MultiGetArgs) -> Result<CallToolResult, Mc
         .filter(|&n| n != 0)
         .unwrap_or(DEFAULT_MAX_BYTES);
     let bundle = store
-        .multi_get(&args.pattern, true, Some(max_bytes))
+        .multi_get(&args.pattern, true, Some(max_bytes), None)
         .map_err(internal)?;
     if bundle.docs.is_empty() && bundle.errors.is_empty() {
         let msg = format!("No files matched pattern: {}", args.pattern);
@@ -478,7 +478,7 @@ fn truncate_lines(text: &str, max: usize) -> String {
 }
 
 fn status(store: &RqmdStore) -> Result<CallToolResult, McpError> {
-    let status = store.status().map_err(internal)?;
+    let status = store.status(None).map_err(internal)?;
     let collections: Vec<Value> = status
         .collections
         .iter()
@@ -526,7 +526,7 @@ pub fn read_resource(
     path: &str,
     uri: String,
 ) -> Result<ReadResourceResult, McpError> {
-    let contents = match store.get(path, true).map_err(internal)? {
+    let contents = match store.get(path, true, None).map_err(internal)? {
         FindDocumentOutcome::Found(doc) => {
             let text = add_line_numbers(doc.body.as_deref().unwrap_or(""), None);
             markdown(with_context(text, doc.context.as_deref()), uri)

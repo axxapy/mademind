@@ -9,11 +9,11 @@ use std::collections::HashMap;
 
 use rusqlite::{Connection, OptionalExtension};
 
-use super::Result;
-use super::embeddings::get_hashes_needing_embedding;
+use super::embeddings::{get_hashes_needing_embedding, vec_table_exists};
 use super::path::{days_since_rfc3339, now_rfc3339};
 use super::search::CollectionInfo;
 use super::store_config::get_store_collections;
+use super::{CollectionSet, IN_SET, Result, set_param};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct IndexStatus {
@@ -30,25 +30,32 @@ pub struct IndexHealthInfo {
     pub days_stale: Option<i64>,
 }
 
-/// Per-index summary: per-collection counts, total active docs, count needing
-/// embedding for `model`, and whether the `vectors_vec` table exists.
+/// Summary of `collections`: per-collection counts, total active docs, count
+/// needing embedding for `model`, and whether there are vectors to search (for
+/// the whole index: whether the `vectors_vec` table exists).
 /// Collections are sorted by `last_updated` descending. Mirrors TS
 /// `getStatus` (3989).
-pub fn get_status(conn: &Connection, model: &str, fingerprint: &str) -> Result<IndexStatus> {
+pub fn get_status(
+    conn: &Connection,
+    model: &str,
+    fingerprint: &str,
+    collections: CollectionSet<'_>,
+) -> Result<IndexStatus> {
+    let set = set_param(collections);
     // Per-collection counts.
-    let mut stmt = conn.prepare(
-        "SELECT collection, COUNT(*) AS active_count, MAX(modified_at) AS last_doc_update
-         FROM documents
-         WHERE active = 1
-         GROUP BY collection",
-    )?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT d.collection, COUNT(*) AS active_count, MAX(d.modified_at) AS last_doc_update
+         FROM documents d
+         WHERE d.active = 1 AND {IN_SET}
+         GROUP BY d.collection"
+    ))?;
     struct Row {
         name: String,
         count: i64,
         last: Option<String>,
     }
     let db_rows: Vec<Row> = stmt
-        .query_map([], |row| {
+        .query_map([&set], |row| {
             Ok(Row {
                 name: row.get(0)?,
                 count: row.get(1)?,
@@ -67,7 +74,7 @@ pub fn get_status(conn: &Connection, model: &str, fingerprint: &str) -> Result<I
         .collect();
 
     let now = now_rfc3339();
-    let mut collections: Vec<CollectionInfo> = db_rows
+    let mut infos: Vec<CollectionInfo> = db_rows
         .into_iter()
         .map(|row| {
             let m = meta.get(&row.name);
@@ -81,26 +88,26 @@ pub fn get_status(conn: &Connection, model: &str, fingerprint: &str) -> Result<I
         })
         .collect();
     // RFC 3339 strings sort correctly lexically.
-    collections.sort_by(|a, b| b.last_updated.cmp(&a.last_updated));
+    infos.sort_by(|a, b| b.last_updated.cmp(&a.last_updated));
 
-    let total_documents: i64 =
-        conn.query_row("SELECT COUNT(*) FROM documents WHERE active = 1", [], |r| {
-            r.get(0)
-        })?;
-    let needs_embedding = get_hashes_needing_embedding(conn, None, model, fingerprint)?;
-    let has_vector_index: Option<i64> = conn
-        .query_row(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='vectors_vec'",
-            [],
+    let total_documents = infos.iter().map(|c| c.documents).sum();
+    let needs_embedding = get_hashes_needing_embedding(conn, collections, model, fingerprint)?;
+    let has_vector_index = vec_table_exists(conn)?
+        && conn.query_row(
+            &format!(
+                "SELECT ?1 IS NULL OR EXISTS (
+                     SELECT 1 FROM documents d JOIN content_vectors cv ON cv.hash = d.hash
+                     WHERE d.active = 1 AND {IN_SET})"
+            ),
+            [&set],
             |r| r.get(0),
-        )
-        .optional()?;
+        )?;
 
     Ok(IndexStatus {
         total_documents,
         needs_embedding,
-        has_vector_index: has_vector_index.is_some(),
-        collections,
+        has_vector_index,
+        collections: infos,
     })
 }
 
@@ -182,7 +189,7 @@ mod tests {
     #[test]
     fn get_status_empty_db_has_zero_counts() {
         let (_t, store) = open_test_store();
-        let s = get_status(&store.conn, "m", "fp").unwrap();
+        let s = get_status(&store.conn, "m", "fp", None).unwrap();
         assert_eq!(s.total_documents, 0);
         assert_eq!(s.needs_embedding, 0);
         assert!(!s.has_vector_index);
@@ -196,7 +203,7 @@ mod tests {
         insert_doc(&store.conn, "c2", "b.md", "h2", "2024-03-01T00:00:00.000Z");
         insert_doc(&store.conn, "c1", "a.md", "h3", "2024-02-01T00:00:00.000Z");
 
-        let s = get_status(&store.conn, "m", "fp").unwrap();
+        let s = get_status(&store.conn, "m", "fp", None).unwrap();
         assert_eq!(s.total_documents, 3);
         assert_eq!(s.needs_embedding, 3); // none embedded yet
         assert!(!s.has_vector_index);
@@ -259,7 +266,7 @@ mod tests {
             0,
         ); // inactive
 
-        let s = get_status(&store.conn, "m", "fp").unwrap();
+        let s = get_status(&store.conn, "m", "fp", None).unwrap();
         assert_eq!(s.total_documents, 2); // only active
     }
 
@@ -283,7 +290,7 @@ mod tests {
             "2024-01-01T00:00:00.000Z",
         );
 
-        let s = get_status(&store.conn, "m", "fp").unwrap();
+        let s = get_status(&store.conn, "m", "fp", None).unwrap();
         let col = s.collections.iter().find(|c| c.name == "myapp").unwrap();
         assert_eq!(col.path.as_deref(), Some("/test/path"));
         assert_eq!(col.pattern.as_deref(), Some("**/*.md"));
@@ -356,7 +363,7 @@ mod tests {
             1
         );
         assert_eq!(
-            get_status(&store.conn, active, "fp")
+            get_status(&store.conn, active, "fp", None)
                 .unwrap()
                 .needs_embedding,
             1

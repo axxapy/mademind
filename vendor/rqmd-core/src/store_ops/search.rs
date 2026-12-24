@@ -6,9 +6,9 @@
 
 use std::sync::Arc;
 
-use crate::store::Store;
 use crate::store::embeddings::search_vec_with_embedding;
 use crate::store::search::SearchResult;
+use crate::store::{CollectionSet, Store};
 
 use crate::llm::format::{format_doc_for_embedding, format_query_for_embedding};
 use crate::llm::traits::Llm;
@@ -48,7 +48,7 @@ pub async fn search_vec(
     query: &str,
     model: &str,
     limit: usize,
-    collection: Option<&str>,
+    collections: CollectionSet<'_>,
     precomputed_embedding: Option<&[f32]>,
 ) -> Result<Vec<SearchResult>> {
     let embedding = match precomputed_embedding {
@@ -60,5 +60,5 @@ pub async fn search_vec(
     };
 
     Ok(store
-        .with_connection(|conn| search_vec_with_embedding(conn, &embedding, limit, collection))?)
+        .with_connection(|conn| search_vec_with_embedding(conn, &embedding, limit, collections))?)
 }

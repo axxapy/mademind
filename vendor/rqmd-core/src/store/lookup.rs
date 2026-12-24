@@ -11,7 +11,7 @@ use super::docid::{find_document_by_docid, get_docid, is_docid};
 use super::path::homedir;
 use super::search::{DocumentNotFound, DocumentResult, MultiGetResult};
 use super::store_config::get_store_collections;
-use super::{Error, Result};
+use super::{CollectionSet, Error, IN_SET, Result, set_param};
 
 // ============================================================================
 // Outcomes
@@ -103,11 +103,15 @@ fn doc_select_cols(include_body: bool) -> &'static str {
     }
 }
 
+/// Find one document of `collections` by path or docid. Documents outside the
+/// set are treated as if they didn't exist.
 pub fn find_document(
     conn: &Connection,
     filename: &str,
     options: FindDocumentOptions,
+    collections: CollectionSet<'_>,
 ) -> Result<FindDocumentOutcome> {
+    let set = set_param(collections);
     let original = filename.to_string();
 
     // Strip trailing `:NN` line suffix.
@@ -121,8 +125,9 @@ pub fn find_document(
 
     // Docid shortcut.
     if is_docid(&filepath) {
-        match find_document_by_docid(conn, &filepath)? {
-            Some(d) => filepath = d.filepath,
+        match find_document_by_docid(conn, &filepath, collections)? {
+            // As a full virtual path: "a/x.md" is also the end of "qmd://b-a/x.md".
+            Some(d) => filepath = format!("qmd://{}", d.filepath),
             None => {
                 return Ok(FindDocumentOutcome::NotFound(DocumentNotFound {
                     query: original,
@@ -144,9 +149,10 @@ pub fn find_document(
         .query_row(
             &format!(
                 "SELECT {cols} FROM documents d JOIN content ON content.hash = d.hash
-                 WHERE 'qmd://' || d.collection || '/' || d.path = ? AND d.active = 1"
+                 WHERE 'qmd://' || d.collection || '/' || d.path = ?2 AND d.active = 1
+                   AND {IN_SET}"
             ),
-            params![filepath],
+            params![set, filepath],
             |r| map_doc_row(r, options.include_body),
         )
         .optional()?;
@@ -158,10 +164,11 @@ pub fn find_document(
             .query_row(
                 &format!(
                     "SELECT {cols} FROM documents d JOIN content ON content.hash = d.hash
-                     WHERE 'qmd://' || d.collection || '/' || d.path LIKE ? AND d.active = 1
+                     WHERE 'qmd://' || d.collection || '/' || d.path LIKE ?2 AND d.active = 1
+                       AND {IN_SET}
                      LIMIT 1"
                 ),
-                params![format!("%{filepath}")],
+                params![set, format!("%{filepath}")],
                 |r| map_doc_row(r, options.include_body),
             )
             .optional()?,
@@ -193,9 +200,10 @@ pub fn find_document(
                         .query_row(
                             &format!(
                                 "SELECT {cols} FROM documents d JOIN content ON content.hash = d.hash
-                                 WHERE d.collection = ? AND d.path = ? AND d.active = 1"
+                                 WHERE d.collection = ?2 AND d.path = ?3 AND d.active = 1
+                                   AND {IN_SET}"
                             ),
-                            params![coll.name, rel],
+                            params![set, coll.name, rel],
                             |r| map_doc_row(r, options.include_body),
                         )
                         .optional()?;
@@ -211,7 +219,7 @@ pub fn find_document(
     };
 
     let Some(doc) = row else {
-        let similar = find_similar_files(conn, &filepath, Some(5), Some(5))?;
+        let similar = find_similar_files(conn, &filepath, Some(5), Some(5), collections)?;
         return Ok(FindDocumentOutcome::NotFound(DocumentNotFound {
             query: original,
             similar_files: similar,
@@ -303,11 +311,15 @@ pub fn get_document_body(
 // findDocuments
 // ============================================================================
 
+/// Find documents of `collections` by glob or comma-separated list. Documents
+/// outside the set are treated as if they didn't exist.
 pub fn find_documents(
     conn: &Connection,
     pattern: &str,
     options: FindDocumentsOptions,
+    collections: CollectionSet<'_>,
 ) -> Result<FindDocumentsResult> {
+    let set = set_param(collections);
     let mut errors: Vec<String> = Vec::new();
     let mut rows: Vec<DocRow> = Vec::new();
 
@@ -328,9 +340,10 @@ pub fn find_documents(
                 .query_row(
                     &format!(
                         "SELECT {cols} FROM documents d JOIN content ON content.hash = d.hash
-                         WHERE 'qmd://' || d.collection || '/' || d.path = ? AND d.active = 1"
+                         WHERE 'qmd://' || d.collection || '/' || d.path = ?2 AND d.active = 1
+                           AND {IN_SET}"
                     ),
-                    params![name],
+                    params![set, name],
                     |r| map_doc_row(r, options.include_body),
                 )
                 .optional()?;
@@ -339,10 +352,11 @@ pub fn find_documents(
                     .query_row(
                         &format!(
                             "SELECT {cols} FROM documents d JOIN content ON content.hash = d.hash
-                             WHERE 'qmd://' || d.collection || '/' || d.path LIKE ? AND d.active = 1
+                             WHERE 'qmd://' || d.collection || '/' || d.path LIKE ?2 AND d.active = 1
+                               AND {IN_SET}
                              LIMIT 1"
                         ),
-                        params![format!("%{name}")],
+                        params![set, format!("%{name}")],
                         |r| map_doc_row(r, options.include_body),
                     )
                     .optional()?;
@@ -350,7 +364,7 @@ pub fn find_documents(
             if let Some(r) = row {
                 rows.push(r);
             } else {
-                let similar = find_similar_files(conn, name, Some(5), Some(3))?;
+                let similar = find_similar_files(conn, name, Some(5), Some(3), collections)?;
                 let mut msg = format!("File not found: {name}");
                 if !similar.is_empty() {
                     msg.push_str(&format!(" (did you mean: {}?)", similar.join(", ")));
@@ -359,7 +373,7 @@ pub fn find_documents(
             }
         }
     } else {
-        let matches = match_files_by_glob(conn, pattern)?;
+        let matches = match_files_by_glob(conn, pattern, collections)?;
         if matches.is_empty() {
             errors.push(format!("No files matched pattern: {pattern}"));
             return Ok(FindDocumentsResult {
@@ -443,13 +457,16 @@ pub fn find_similar_files(
     query: &str,
     max_distance: Option<usize>,
     limit: Option<usize>,
+    collections: CollectionSet<'_>,
 ) -> Result<Vec<String>> {
     let max_distance = max_distance.unwrap_or(3);
     let limit = limit.unwrap_or(5);
 
-    let mut stmt = conn.prepare("SELECT d.path FROM documents d WHERE d.active = 1")?;
+    let mut stmt = conn.prepare(&format!(
+        "SELECT d.path FROM documents d WHERE d.active = 1 AND {IN_SET}"
+    ))?;
     let paths: Vec<String> = stmt
-        .query_map([], |row| row.get::<_, String>(0))?
+        .query_map([set_param(collections)], |row| row.get::<_, String>(0))?
         .filter_map(|r| r.ok())
         .collect();
 
@@ -493,23 +510,27 @@ fn levenshtein(a: &str, b: &str) -> usize {
 // matchFilesByGlob
 // ============================================================================
 
-pub fn match_files_by_glob(conn: &Connection, pattern: &str) -> Result<Vec<FileMatch>> {
+pub fn match_files_by_glob(
+    conn: &Connection,
+    pattern: &str,
+    collections: CollectionSet<'_>,
+) -> Result<Vec<FileMatch>> {
     let glob = Glob::new(pattern)
         .map_err(|e| Error::InvalidGlob(format!("{pattern}: {e}")))?
         .compile_matcher();
 
-    let mut stmt = conn.prepare(
+    let mut stmt = conn.prepare(&format!(
         "SELECT 'qmd://' || d.collection || '/' || d.path AS virtual_path,
                 LENGTH(content.doc) AS body_length,
                 d.path,
                 d.collection
          FROM documents d
          JOIN content ON content.hash = d.hash
-         WHERE d.active = 1",
-    )?;
+         WHERE d.active = 1 AND {IN_SET}"
+    ))?;
 
     let rows = stmt
-        .query_map([], |row| {
+        .query_map([set_param(collections)], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, i64>(1)?,
