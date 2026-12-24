@@ -6,7 +6,6 @@ edition     = "2024"
 license     = "MIT"
 authors     = ["Akira Ishino <akira@lumilab.jp>"]
 repository  = "https://github.com/stn/rqmd"
-homepage    = "https://github.com/stn/rqmd"
 publish     = false
 readme      = "README.md"
 keywords    = ["search", "markdown", "embeddings", "semantic-search", "sqlite"]

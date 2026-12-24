@@ -16,7 +16,7 @@ The first commit that adds the directory holds the published sources unmodified 
 
 ## Local changes
 
-- `Cargo.toml`: no upstream workspace; every direct dependency at its latest version. `llama-cpp-2`/`-sys-2` 0.1.161, pinned, without their `common` feature (unused; it builds cpp-httplib against the system's OpenSSL, which fails with OpenSSL 4).
+- `Cargo.toml`: no upstream workspace; no `homepage` (same as `repository`, cargo warns); every direct dependency at its latest version. `llama-cpp-2`/`-sys-2` 0.1.161, pinned, without their `common` feature (unused; it builds cpp-httplib against the system's OpenSSL, which fails with OpenSSL 4).
 - `llm/llama_cpp.rs`, `llm/worker.rs`: the tokenizer API of `llama-cpp-2` 0.1.147+ (`model.vocab()`), and the vocabulary size that `LlamaSampler::penalties` now takes. Text with NUL bytes is tokenized instead of rejected.
 - `RQMD_THREADS` (`env_keys.rs`, `llm/config.rs`): CPU threads per llama.cpp context, applied to the embed, rerank and generate contexts. 0 or unset = llama.cpp's default (4). Upstream always uses the default.
 - `llm/backend.rs`: two threads that need llama.cpp first at the same time (a query during the first embed) both get the backend; one used to fail with `BackendAlreadyInitialized`.
