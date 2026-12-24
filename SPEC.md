@@ -46,7 +46,7 @@ Known gap: readiness only checks that the port accepts connections, so another p
 
 ## 3. Indexing
 
-- **Watcher:** watches every collection path recursively. Create, modify and remove events on files with a configured extension (`[watcher] extensions`, case-insensitive) arm a debounce; after `debounce_ms` without further events, one update runs. Events during an update queue up and trigger the next one. One update also runs at startup.
+- **Watcher:** watches every collection path recursively. These arm a debounce: a file that some collection indexes (its `pattern`, `ignore` and the built-in excludes, as for `/file`, §4.2) is created, changed, renamed or removed, or one with an extension from `[watcher] extensions` (an addition, case-insensitive) that isn't in an excluded directory; a directory that can hold such files appears, is renamed, moved or removed; the system reports that events were lost, or a watch error. After `debounce_ms` without further events, one update runs. Events during an update queue up and trigger the next one. One update also runs at startup. A collection path that is missing, or is replaced by another directory, is noticed within 5 s and then watched and indexed.
 - **Rescan:** with `[watcher] rescan_minutes` > 0, an update also runs on that timer, for mounts that deliver no file events (Docker/Podman on macOS). Updates never overlap.
 - **Embed:** after `boot_delay_seconds`, then every `interval_minutes`, embeds documents that need it (incremental; `force = true` re-embeds everything). `collections` limits it; empty means all.
 - **Freshness:** keyword search follows a save within roughly debounce + update time; semantic search within one embed interval.
@@ -101,7 +101,7 @@ One TOML file: `$MADEMIND_CONFIG`, default `/config/config.toml`. Every key has 
 | `[engine.models]`      | `embed`, `rerank`, `generate`: `hf:<org>/<repo>/<file>.gguf` or a local path; empty = engine default                                                                  |
 | `[external]`           | `bin` (`/usr/local/bin/qmd`), `host` (`127.0.0.1`), `port` (8181), `retry_seconds` (5), `upstream` (empty)                                                            |
 | `[http]`               | `port` (8888), `timeout_secs` (600, external proxy only), `allowed_hosts` (`[]`, §6.3)                                                                                                              |
-| `[watcher]`            | `debounce_ms` (2000), `extensions` (`["md","markdown"]`), `rescan_minutes` (0)                                                                                        |
+| `[watcher]`            | `debounce_ms` (2000), `extensions` (`[]`, in addition to what the collections index), `rescan_minutes` (0)                                                                                        |
 | `[embed]`              | `enabled` (true), `interval_minutes` (10), `boot_delay_seconds` (60), `force`, `collections`, `max_docs_per_batch`, `max_batch_mb`, `timeout_minutes` (external only) |
 | `[auth]`               | `clients` (`[{id, public_key}]`), `rules` (`[{ips, required, clients}]`), `tolerance_secs` (300)                                                                      |
 

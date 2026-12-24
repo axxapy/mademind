@@ -121,15 +121,15 @@ fn serve(path: PathBuf) {
         1.0,
     );
 
-    let roots = cfg.data_roots();
     {
-        let (engine, roots, handle) = (Arc::clone(&engine), roots.clone(), rt.handle().clone());
+        let (engine, handle) = (Arc::clone(&engine), rt.handle().clone());
+        let (roots, scopes) = (cfg.data_roots(), scopes.clone());
         let window = Duration::from_millis(cfg.watcher.debounce_ms);
         let exts = cfg.watcher.extensions.clone();
         thread::Builder::new()
             .name("watcher".into())
             .spawn(move || {
-                watcher::run_watcher(&roots, window, exts, || {
+                watcher::run_watcher(&roots, &scopes, window, exts, || {
                     handle.block_on(engine::run_update(&engine))
                 })
             })

@@ -95,6 +95,12 @@ impl Scope {
                 .any(|dir| self.excluded(dir, true))
     }
 
+    /// Can there be anything indexed in the directory `rel`? (`**/.git/**`
+    /// excludes what is in `.git`, not `.git`, so ask about a file in it.)
+    pub fn enters(&self, rel: &Path) -> bool {
+        self.reaches(&rel.join("\u{7f}"))
+    }
+
     fn excluded(&self, rel: &Path, is_dir: bool) -> bool {
         match &self.exclude {
             Exclude::Gitignore(o) => o.matched(self.root.join(rel), is_dir).is_ignore(),

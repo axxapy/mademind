@@ -170,6 +170,7 @@ impl Default for HttpConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct WatcherConfig {
     pub debounce_ms: u64,
+    /// Files to react to besides those the collections index.
     pub extensions: Vec<String>,
     /// Also re-index every this many minutes (0 = only on file events).
     pub rescan_minutes: u64,
@@ -179,7 +180,7 @@ impl Default for WatcherConfig {
     fn default() -> Self {
         WatcherConfig {
             debounce_ms: 2000,
-            extensions: vec!["md".into(), "markdown".into()],
+            extensions: vec![],
             rescan_minutes: 0,
         }
     }
@@ -492,10 +493,7 @@ mod tests {
         assert_eq!(cfg.external.port, 8181);
         assert_eq!(cfg.external.retry_seconds, 5);
         assert_eq!(cfg.watcher.debounce_ms, 2000);
-        assert_eq!(
-            cfg.watcher.extensions,
-            vec!["md".to_string(), "markdown".to_string()]
-        );
+        assert!(cfg.watcher.extensions.is_empty());
         assert_eq!(cfg.watcher.rescan_minutes, 0);
         assert!(cfg.embed.enabled);
         assert_eq!(cfg.embed.interval_minutes, 10);
