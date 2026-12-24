@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -48,24 +48,36 @@ fn percent_decode(s: &str) -> String {
 /// Collection name -> root directory.
 pub type Collections = BTreeMap<String, PathBuf>;
 
+/// `rel` as a path that can only point below what it is joined to: no `..`,
+/// and nothing absolute (`Path::join` would drop the root for `/etc/passwd`
+/// or, on Windows, `C:\x`).
+fn relative(rel: &str) -> Option<PathBuf> {
+    let mut out = PathBuf::new();
+    for c in Path::new(rel).components() {
+        match c {
+            Component::Normal(name) => out.push(name),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    (!out.as_os_str().is_empty()).then_some(out)
+}
+
 /// Resolve `raw` to a path strictly inside one of the collection roots.
 /// Returns None for anything outside, including `..` traversal (also after
 /// percent-decoding, so `%2e%2e` does not bypass the check).
 fn resolve_data_path(raw: &str, collections: &Collections) -> Option<PathBuf> {
     let p = percent_decode(raw);
-    if p.contains("..") {
-        return None;
-    }
     if let Some(abs) = p.strip_prefix('/') {
         // Absolute: must be a root itself or below one.
         return collections.values().find_map(|root| {
             let lossy = root.to_string_lossy();
-            let rp = lossy.trim_start_matches('/');
+            let rp = lossy.trim_matches('/');
             if abs == rp {
                 Some(root.clone())
             } else {
                 abs.strip_prefix(format!("{rp}/").as_str())
-                    .filter(|rest| !rest.is_empty())
+                    .and_then(relative)
                     .map(|rest| root.join(rest))
             }
         });
@@ -73,11 +85,8 @@ fn resolve_data_path(raw: &str, collections: &Collections) -> Option<PathBuf> {
     // A search hit: <collection>/<rel>, optionally qmd://-prefixed.
     let hit = p.strip_prefix("qmd://").unwrap_or(&p);
     let (name, rel) = hit.split_once('/')?;
-    if rel.is_empty() || rel.starts_with('/') {
-        return None;
-    }
     let root = collections.get(name)?;
-    let direct = root.join(rel);
+    let direct = root.join(relative(rel)?);
     if direct.exists() {
         return Some(direct);
     }
@@ -121,7 +130,18 @@ pub(crate) fn find_by_handle(root: &Path, rel: &str) -> Option<PathBuf> {
     Some(dir)
 }
 
-/// Serve a validated file: 404 / 413 / 200 + content-type.
+/// Does the existing file `target` really lie in one of the roots, once every
+/// symlink is followed? (A root may be a symlink itself, or a single file.)
+fn inside_a_root(target: &Path, collections: &Collections) -> bool {
+    let Ok(real) = target.canonicalize() else {
+        return false;
+    };
+    collections
+        .values()
+        .filter_map(|root| root.canonicalize().ok())
+        .any(|root| real.starts_with(root))
+}
+
 /// Header naming the served file's real path inside its collection
 /// (`<collection>/<rel>`, percent-encoded): hit paths are normalised, and
 /// clients need the real name to find or edit the file.
@@ -154,6 +174,7 @@ fn pct_encode(s: &str) -> String {
         .collect()
 }
 
+/// Serve a validated file: 404 / 413 / 200 + content-type.
 fn serve_file_bytes(target: &Path) -> Response {
     let Ok(meta) = fs::metadata(target) else {
         return (StatusCode::NOT_FOUND, "not found").into_response();
@@ -178,6 +199,10 @@ pub fn handle_file(query: Option<&str>, collections: &Collections) -> Response {
     let Some(target) = resolve_data_path(q, collections) else {
         return (StatusCode::FORBIDDEN, "forbidden").into_response();
     };
+    // Second line of defence, whatever the checks on the path's text missed.
+    if target.exists() && !inside_a_root(&target, collections) {
+        return (StatusCode::FORBIDDEN, "forbidden").into_response();
+    }
     let mut resp = serve_file_bytes(&target);
     if resp.status() == StatusCode::OK {
         if let Some(v) = collection_path(&target, collections)
@@ -287,6 +312,72 @@ mod tests {
         );
         assert_eq!(resolve_data_path("", &roots()), None);
         assert_eq!(resolve_data_path("/", &roots()), None);
+    }
+
+    #[test]
+    fn resolve_rejects_absolute_remainders() {
+        // Path::join with an absolute path would replace the root.
+        for raw in [
+            "/data/notes//etc/passwd",
+            "/data/notes///etc/passwd",
+            "/data/notes/%2Fetc/passwd",
+            "/data/notes%2F%2Fetc/passwd",
+            "/data/agent/SOUL.md//etc/passwd",
+            "notes//etc/passwd",
+            "notes/%2Fetc/passwd",
+            "qmd://notes//etc/passwd",
+            "/data/notes/a/../../x.md",
+            "notes/..",
+        ] {
+            assert_eq!(resolve_data_path(raw, &roots()), None, "{raw}");
+        }
+        // A root written with a trailing slash behaves the same.
+        let rts = Collections::from([("notes".into(), PathBuf::from("/data/notes/"))]);
+        assert_eq!(resolve_data_path("/data/notes//etc/passwd", &rts), None);
+        assert_eq!(
+            resolve_data_path("/data/notes/a.md", &rts),
+            Some(PathBuf::from("/data/notes/a.md"))
+        );
+    }
+
+    #[test]
+    fn dots_inside_a_name_are_not_traversal() {
+        assert_eq!(
+            resolve_data_path("notes/wait...what.md", &roots()),
+            Some(PathBuf::from("/data/notes/wait...what.md"))
+        );
+        assert_eq!(
+            resolve_data_path("/data/notes/a..b/c.md", &roots()),
+            Some(PathBuf::from("/data/notes/a..b/c.md"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn files_must_really_lie_in_the_root() {
+        use std::os::unix::fs::symlink;
+        let d = tmpdir("real");
+        fs::create_dir_all(d.join("notes")).unwrap();
+        fs::write(d.join("notes/a.md"), "alpha").unwrap();
+        fs::write(d.join("secret.md"), "secret").unwrap();
+        symlink(d.join("secret.md"), d.join("notes/link.md")).unwrap();
+        symlink(d.join("notes"), d.join("notes-link")).unwrap();
+        symlink(d.join("notes/a.md"), d.join("file-link.md")).unwrap();
+        let rts = Collections::from([
+            ("notes".into(), d.join("notes")),
+            ("linked".into(), d.join("notes-link")),
+            ("one".into(), d.join("file-link.md")),
+        ]);
+        let get = |q: String| handle_file(Some(&format!("path={q}")), &rts).status();
+        let dp = d.display();
+        assert_eq!(get("notes/link.md".into()), 403);
+        assert_eq!(get(format!("{dp}/notes/link.md")), 403);
+        assert_eq!(get("linked/link.md".into()), 403);
+        // roots that are symlinks still work
+        assert_eq!(get("linked/a.md".into()), 200);
+        assert_eq!(get(format!("{dp}/notes-link/a.md")), 200);
+        assert_eq!(get(format!("{dp}/file-link.md")), 200);
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
