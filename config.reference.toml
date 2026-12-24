@@ -69,6 +69,12 @@ upstream = ""
 port = 8888
 # external: per-request timeout for proxied calls, seconds.
 timeout_secs = 600
+# Host names clients may use for this server in requests that need no
+# signature, e.g. ["notes.lan", "mademind"]. IP addresses, localhost, this
+# machine's hostname and host.docker.internal always work; any other name is
+# refused with 403, so that a web page can't reach the server through a domain
+# pointed at this machine (DNS rebinding). Signed requests may use any name.
+allowed_hosts = []
 
 [watcher]
 # Re-index this long after the last change to a tracked file.

@@ -16,6 +16,7 @@ mod client;
 mod config;
 mod engine;
 mod files;
+mod host;
 mod http;
 mod metrics;
 mod scope;
@@ -138,6 +139,7 @@ fn serve(path: PathBuf) {
     let state = Arc::new(http::AppState {
         collections: scopes,
         auth: auth::load_auth_state(&cfg.auth),
+        hosts: host::AllowedHosts::new(&cfg.http.allowed_hosts),
     });
     let app = http::router(state, engine.router());
     let port = cfg.http.port;

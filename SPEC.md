@@ -100,7 +100,7 @@ One TOML file: `$MADEMIND_CONFIG`, default `/config/config.toml`. Every key has 
 | `[engine]`             | `kind` (`builtin`), `context` (applies to all collections), `cache_dir`, `db`, `threads` (4)                                                                          |
 | `[engine.models]`      | `embed`, `rerank`, `generate`: `hf:<org>/<repo>/<file>.gguf` or a local path; empty = engine default                                                                  |
 | `[external]`           | `bin` (`/usr/local/bin/qmd`), `host` (`127.0.0.1`), `port` (8181), `retry_seconds` (5), `upstream` (empty)                                                            |
-| `[http]`               | `port` (8888), `timeout_secs` (600, external proxy only)                                                                                                              |
+| `[http]`               | `port` (8888), `timeout_secs` (600, external proxy only), `allowed_hosts` (`[]`, §6.3)                                                                                                              |
 | `[watcher]`            | `debounce_ms` (2000), `extensions` (`["md","markdown"]`), `rescan_minutes` (0)                                                                                        |
 | `[embed]`              | `enabled` (true), `interval_minutes` (10), `boot_delay_seconds` (60), `force`, `collections`, `max_docs_per_batch`, `max_batch_mb`, `timeout_minutes` (external only) |
 | `[auth]`               | `clients` (`[{id, public_key}]`), `rules` (`[{ips, required, clients}]`), `tolerance_secs` (300)                                                                      |
@@ -124,7 +124,7 @@ At startup mademind sets `RQMD_CACHE_DIR` and `XDG_CACHE_HOME` = `cache_dir` (rq
 `[auth] rules` are checked top to bottom against the client's IP address (IPv4-mapped IPv6 is treated as IPv4). `ips` holds CIDRs, bare addresses (exact match) or `any`. The first matching rule decides:
 
 - no rule matches → 403;
-- `required = false` → allowed without a signature;
+- `required = false` → allowed without a signature, if the request's `Host` is acceptable (§6.3);
 - `required = true` → the request must name a client listed in the rule's `clients` and carry a valid signature, else 401.
 
 No rules at all disables auth. A rule naming a client not defined in `[auth] clients` aborts startup. Without a config file the default is one fail-closed rule (`any`, required, no clients). The example config opens loopback and requires signatures from everyone else.
@@ -152,6 +152,10 @@ mademind-auth-v1
 The server rejects timestamps more than `tolerance_secs` from its clock, unknown clients, bad signatures, and a signature it has already accepted within the window (replay). Ed25519 is deterministic, so two identical requests in the same second are rejected as a replay. What the headers alone rule out (source, client id, timestamp, malformed or missing signature) is refused before the body is read; bodies up to 16 MiB are then buffered for the check.
 
 Keys: `[auth] clients` holds OpenSSH public key bodies (`ssh-ed25519 AAAA…`). The clients store keys as 64-byte hex (32-byte seed ‖ 32-byte public key) in `~/.config/mademind/<id>.key`; `mademind genkey` (or `clients/mademind-auth.ts genkey`) creates one.
+
+### 6.3 Host names
+
+A request let in without a signature (its rule has `required = false`, or auth is disabled) must address the server by a name no outsider can own, or a web page could read notes from a browser on a trusted machine through a domain it points there (DNS rebinding). Accepted in `Host` (and in the HTTP/2 authority or an absolute request URI): IP addresses, `localhost` and `*.localhost`, this machine's hostname (as set, its first label, and `hostname -f`), `host.docker.internal`, and the names in `[http] allowed_hosts`. Port, case and a trailing dot don't matter. Anything else is 403 with a message naming the setting. Signed requests may use any name (also from a source that needn't sign, if the signature verifies), `/healthz` and `/metrics` are exempt, and a request without any `Host` passes, since browsers always send one.
 
 ## 7. Metrics
 

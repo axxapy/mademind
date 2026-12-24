@@ -167,6 +167,14 @@ pub fn precheck<'a>(
         .map_err(rejection)
 }
 
+/// The claim of a request that is signed although its source needn't, by any
+/// known client.
+pub fn volunteered<'a>(auth: &'a AuthState, headers: &HeaderMap, now: i64) -> Option<Claim<'a>> {
+    let [client, ts, sig] =
+        [HDR_CLIENT, HDR_TIMESTAMP, HDR_SIGNATURE].map(|h| header_value(headers, h));
+    auth.claim(&client?, &ts?, &sig?, now).ok()
+}
+
 /// The exact bytes a client signs (and the server verifies) for one request.
 /// `url` is the request target as sent: path plus `?query`.
 pub fn signing_message(client: &str, ts: i64, method: &str, url: &str, body: &[u8]) -> String {
@@ -314,6 +322,11 @@ pub(crate) mod tests {
     }
 
     impl AuthState {
+        /// Turn every rule into `required = false`.
+        pub fn open_to_all(&mut self) {
+            self.rules.iter_mut().for_each(|r| r.required = false);
+        }
+
         #[allow(clippy::too_many_arguments)]
         fn verify(
             &self,

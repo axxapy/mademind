@@ -151,6 +151,9 @@ pub struct HttpConfig {
     /// slow CPU inference (rerank queries can take minutes) while still
     /// bounding a wedged upstream.
     pub timeout_secs: u64,
+    /// Host names accepted in unsigned requests, besides IP addresses,
+    /// localhost, this machine's hostname and host.docker.internal.
+    pub allowed_hosts: Vec<String>,
 }
 
 impl Default for HttpConfig {
@@ -158,6 +161,7 @@ impl Default for HttpConfig {
         HttpConfig {
             port: 8888,
             timeout_secs: 600,
+            allowed_hosts: vec![],
         }
     }
 }

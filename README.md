@@ -105,6 +105,8 @@ Then tell the clients on that machine where the server is (and, optionally, wher
 
 A local path is only shown when the file is actually there, so a machine without a copy never gets a wrong one.
 
+Requests that need no signature must address the server by IP, `localhost` or its own hostname. If you use another name for it (a compose service name, a reverse proxy), list it in `[http] allowed_hosts`.
+
 ## Two engines
 
 - **builtin** (default) — rqmd inside mademind. One process, nothing else to install.

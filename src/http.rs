@@ -5,7 +5,8 @@
 //!   GET /file?path=...    -> a note's bytes (absolute path or search-hit path)
 //!   everything else       -> the engine (/mcp, /query, /search, /health)
 //!
-//! Every request except the two open ones passes the auth layer first.
+//! Every request except the two open ones passes the auth layer first; one
+//! that gets in without a signature must also name an accepted Host.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -20,15 +21,23 @@ use axum::Router;
 
 use crate::auth::{self, AuthState, Rejection};
 use crate::files::handle_file;
+use crate::host::AllowedHosts;
 use crate::metrics::{metric_add, metrics_render, normalize_path_label, unix_now};
 use crate::scope::Collections;
 
 /// Largest request body the auth layer buffers to check its signature.
 const MAX_SIGNED_BODY: usize = 16 * 1024 * 1024;
 
+const HOST_REFUSED: Rejection = (
+    403,
+    "host not allowed without a signature: add it to [http] allowed_hosts in the server's config.toml",
+);
+
 pub struct AppState {
     pub collections: Collections,
     pub auth: Option<Arc<AuthState>>,
+    /// Host names accepted from callers that don't sign.
+    pub hosts: AllowedHosts,
 }
 
 pub fn router(state: Arc<AppState>, engine: Router) -> Router {
@@ -64,18 +73,27 @@ async fn auth_layer(
     next: Next,
 ) -> Response {
     let path = req.uri().path();
-    let Some(auth) = st.auth.as_deref() else {
-        return next.run(req).await;
-    };
     if path == "/healthz" || path == "/metrics" {
         return next.run(req).await;
     }
     // IPv4 clients of a dual-stack socket arrive as ::ffff:a.b.c.d.
     let src = peer.ip().to_canonical().to_string();
-    let claim = match auth::precheck(auth, &src, req.headers(), unix_now()) {
-        Ok(claim) => claim,
-        Err(e) => return reject(e, req.method(), req.uri(), &src),
+    let auth = st.auth.as_deref();
+    let mut claim = match auth.map(|a| auth::precheck(a, &src, req.headers(), unix_now())) {
+        Some(Ok(claim)) => claim,
+        Some(Err(e)) => return reject(e, req.method(), req.uri(), &src),
+        None => None,
     };
+    if claim.is_none() && !st.hosts.accept(req.uri(), req.headers()) {
+        // No page in a browser can sign, so a signature settles it as well.
+        claim = auth.and_then(|a| auth::volunteered(a, req.headers(), unix_now()));
+        if claim.is_none() {
+            return reject(HOST_REFUSED, req.method(), req.uri(), &src);
+        }
+    }
+    if auth.is_none() {
+        return next.run(req).await;
+    }
     // The signature covers the body: buffer it, check, then pass it on.
     let (parts, body) = req.into_parts();
     let Ok(bytes) = axum::body::to_bytes(body, MAX_SIGNED_BODY).await else {
@@ -144,8 +162,16 @@ mod tests {
                 .unwrap();
             format!("engine:{}", String::from_utf8_lossy(&body))
         }));
-        router(Arc::new(AppState { collections, auth }), engine)
-            .layer(MockConnectInfo(SocketAddr::from(([192, 168, 1, 9], 5555))))
+        let hosts = AllowedHosts::default();
+        router(
+            Arc::new(AppState {
+                collections,
+                auth,
+                hosts,
+            }),
+            engine,
+        )
+        .layer(MockConnectInfo(SocketAddr::from(([192, 168, 1, 9], 5555))))
     }
 
     async fn call(app: Router, req: HttpRequest<Body>) -> (u16, String) {
@@ -255,5 +281,60 @@ mod tests {
         assert_eq!(call(a.clone(), send("laptop", now, "AAAA")).await.0, 401);
         // a plausible signature has to be checked against the body
         assert_eq!(call(a, send("laptop", now, &sig)).await.0, 413);
+    }
+
+    /// DNS rebinding: a web page's own domain, pointed at this machine.
+    #[tokio::test]
+    async fn unsigned_requests_need_an_accepted_host() {
+        let req = |uri: &str, host: &str| {
+            HttpRequest::get(uri)
+                .header(header::HOST, host)
+                .body(Body::empty())
+                .unwrap()
+        };
+        let (sk, vk, _) = test_keypair("laptop");
+        let mut open = auth_state_for(vk, "laptop", 300);
+        open.open_to_all();
+        for auth in [None, Some(Arc::new(open))] {
+            let signs = auth.is_some();
+            let a = app(vec![], auth);
+            let (code, msg) = call(a.clone(), req("/query", "evil.example:8888")).await;
+            assert_eq!(code, 403);
+            assert!(msg.contains("allowed_hosts"), "{msg}");
+            assert_eq!(call(a.clone(), req("/file?path=x", "evil")).await.0, 403);
+            assert_eq!(
+                call(a.clone(), req("/query", "localhost:8888")).await.0,
+                200
+            );
+            assert_eq!(
+                call(a.clone(), req("/healthz", "evil.example")).await.0,
+                200
+            );
+            assert_eq!(
+                call(a.clone(), req("/metrics", "evil.example")).await.0,
+                200
+            );
+            let mut r = req("/query", "notes.lan");
+            let (c, t, s) = signed_headers(&sk, "laptop", unix_now(), "GET", "/query", b"");
+            for (k, v) in [(HDR_CLIENT, c), (HDR_TIMESTAMP, t), (HDR_SIGNATURE, s)] {
+                r.headers_mut().insert(k, v.parse().unwrap());
+            }
+            assert_eq!(call(a, r).await.0, if signs { 200 } else { 403 });
+        }
+    }
+
+    #[tokio::test]
+    async fn signed_requests_may_use_any_host() {
+        let (sk, vk, _) = test_keypair("laptop");
+        let a = app(vec![], Some(Arc::new(auth_state_for(vk, "laptop", 300))));
+        let (c, t, s) = signed_headers(&sk, "laptop", unix_now(), "GET", "/query", b"");
+        let r = HttpRequest::get("/query")
+            .header(header::HOST, "notes.example")
+            .header(HDR_CLIENT, c)
+            .header(HDR_TIMESTAMP, t)
+            .header(HDR_SIGNATURE, s)
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(call(a, r).await.0, 200);
     }
 }

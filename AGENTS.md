@@ -37,7 +37,7 @@ mademind serves a person's markdown notes on one port (default `http://localhost
 
 **Read before you cite.** Results are pointers; read the file (`GET /file?path=<file>` with the hit's `file`, or the MCP `get` tool) and quote that, never the snippet. `/file` also takes absolute paths inside a collection; anything the collections don't index is 403. Hit paths can be normalised (`AGENT_MEMORY.md` comes back as `AGENT-MEMORY.md`); `/file` still finds the file and returns its real `<collection>/<path>` in the `x-mademind-file` header. To *edit* a note, use a real local path: the pi tool, `mademind get` and `mademind-auth.ts request` print one when this machine has the collection (`local_roots` in `~/.config/mademind/client.json`) — never guess one.
 
-**Auth.** Requests from the server's own machine usually need nothing. From elsewhere, sign each request (otherwise 401):
+**Auth.** Requests from the server's own machine usually need nothing (address it by IP, `localhost` or its hostname; a 403 about `allowed_hosts` means the owner has to add the name you used). From elsewhere, sign each request (otherwise 401):
 
 ```
 x-mademind-client:    <client id>
@@ -68,6 +68,7 @@ Where things are:
 | `src/config.rs`          | `config.toml` schema, defaults, env overrides                                                |
 | `src/http.rs`            | axum router, auth layer, request metrics                                                     |
 | `src/auth.rs`            | signature verification, per-IP rules                                                         |
+| `src/host.rs`            | Host names accepted without a signature (DNS rebinding)                                      |
 | `src/files.rs`           | `/file`                                                                                      |
 | `src/scope.rs`           | which files a collection covers (same rules as the engine's indexer)                         |
 | `src/engine/builtin.rs`  | rqmd in-process: query side + indexer thread                                                 |
