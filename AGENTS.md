@@ -72,19 +72,22 @@ Where things are:
 | `src/host.rs`            | Host names accepted without a signature (DNS rebinding)                                      |
 | `src/files.rs`           | `/file`                                                                                      |
 | `src/scope.rs`           | which files a collection covers (same rules as the engine's indexer)                         |
-| `src/engine/builtin.rs`  | rqmd in-process: query side, update thread, embed thread                                     |
-| `src/engine/mcp.rs`      | MCP handler: rqmd-mcp server with instructions rebuilt from the live index, `rerank` off     |
+| `src/engine/builtin.rs`  | rqmd in-process: query, update and embed threads, REST `/query`                              |
+| `src/engine/worker.rs`   | a thread that owns an rqmd store and runs tasks on it                                        |
+| `src/engine/mcp.rs`      | MCP handler (rmcp): instructions rebuilt from the live index, resources                      |
+| `src/engine/tools.rs`    | the MCP tools: descriptions, schemas, results; the search behind REST `/query`               |
 | `src/engine/external.rs` | qmd child process: supervisor, proxy, `update`/`embed` commands                              |
 | `src/watcher.rs`         | inotify + debounce                                                                           |
 | `src/tls.rs`             | outgoing HTTP client: rustls with bundled Mozilla roots                                      |
-| `vendor/`                | the rqmd crates, patched (see its README)                                                    |
+| `vendor/`                | the search engine crate `rqmd-core`, patched (see its README)                                |
 | `clients/lib/auth.ts`    | the one client-side implementation of request signing                                        |
 
 Things that bite:
 
 - `config.reference.toml` must match `Config::default()` (a test checks); update both together. `config.example.toml` is the short starting point (also tested to parse).
 - The pi extension inlines its own copy of the signing code (pi loads one file) — keep it in sync with `clients/lib/auth.ts` and `src/auth.rs`. How requests are made unique (`make_unique` in `src/client.rs`, `makeUnique` in `clients/lib/auth.ts`, `signedFetch` in the extension) must keep working with released servers and with qmd behind them.
-- The search engine is vendored: `vendor/rqmd-core` and `vendor/rqmd-mcp`, patched copies of 0.2.1. Read [vendor/README.md](vendor/README.md) before touching them and list every local change there. Their tests: `RQMD_SKIP_LLM_TESTS=1 cargo test -p rqmd-core -p rqmd-mcp` (without the variable they download ~1 GB of models to `~/.cache/qmd`).
+- The search engine is vendored: `vendor/rqmd-core`, a patched copy of 0.2.1. Read [vendor/README.md](vendor/README.md) before touching it and list every local change there. Its tests: `RQMD_SKIP_LLM_TESTS=1 cargo test -p rqmd-core` (without the variable they download ~1 GB of models to `~/.cache/qmd`).
+- Clients know the builtin engine's tools and answers by the letter: `src/engine/wire_tests.rs` compares them with recorded ones (`testdata/wire.json`). Change that file only for a change clients are meant to see. The same file has an ignored test with real models: `cargo test query_with_models -- --ignored`.
 - Code taken from other projects keeps its notice: list it in `THIRD-PARTY-LICENSES`, which ships next to `LICENSE`.
 - `llama-cpp-2`/`-sys-2` are pinned exactly in `vendor/rqmd-core/Cargo.toml`: their API changes in patch releases. Bump both together, by hand.
 - Commits are small and logical (one concern each); docs are markdown without hard line wraps.

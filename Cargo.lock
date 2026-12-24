@@ -1603,7 +1603,6 @@ dependencies = [
  "reqwest",
  "rmcp",
  "rqmd-core",
- "rqmd-mcp",
  "serde",
  "serde_json",
  "sha2",
@@ -2261,11 +2260,9 @@ dependencies = [
  "percent-encoding",
  "pin-project-lite",
  "rand",
- "reqwest",
  "schemars",
  "serde",
  "serde_json",
- "serde_path_to_error",
  "sse-stream",
  "thiserror",
  "tokio",
@@ -2316,22 +2313,6 @@ dependencies = [
  "tree-sitter-rust",
  "tree-sitter-typescript",
  "unicode-properties",
-]
-
-[[package]]
-name = "rqmd-mcp"
-version = "0.2.1"
-dependencies = [
- "anyhow",
- "axum",
- "rmcp",
- "rqmd-core",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tower",
- "tracing",
 ]
 
 [[package]]

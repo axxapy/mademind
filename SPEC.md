@@ -25,9 +25,9 @@ Notes are only ever read. The index and models live in a cache directory.
 
 ### 2.1 builtin (default)
 
-rqmd (`rqmd-core` + `rqmd-mcp` 0.2.1, patched copies in `vendor/`) linked into the binary (cargo feature `builtin-engine`, on by default).
+rqmd's search engine (`rqmd-core` 0.2.1, a patched copy in `vendor/`) linked into the binary (cargo feature `builtin-engine`, on by default).
 
-- **Query side:** rqmd-mcp's `QmdMcpServer` owns one store handle on its own worker thread. mademind mounts its MCP service at `/mcp` and re-creates rqmd-mcp's REST routes (`/query`, `/search`, `/health`), since rqmd-mcp keeps its router private. rmcp's Host-header check is disabled; the auth layer is the access control.
+- **Query side:** one store handle on a thread of its own (`queries`) runs every MCP tool call, resource read and REST search, one at a time and in order: while a query waits for the LLM (`rerank`, or loading a model), the others wait too. `/health`, `/file`, `/healthz` and `/metrics` don't. The MCP server is built on rmcp; its tools and their answers are qmd's (ported by way of rqmd-mcp), and `src/engine/testdata/wire.json` records them. rmcp's Host-header check is disabled; the auth layer is the access control.
 - **Write side:** two threads with a store handle and a runtime of their own: `indexer` runs updates, `embedder` embed runs, so that notes stay searchable by keyword during a long embed run. rqmd holds SQLite's write lock only for single statements, never during a model call. Vectors are stored by content hash: a note that changes while it is being embedded is picked up by the next run.
 - All handles open the same SQLite index (WAL) with a 30 s busy timeout.
 - Collections are passed inline from `config.toml`; opening a store syncs them into the index (added, changed and removed collections).
@@ -230,4 +230,4 @@ All run on Bun, or Node ≥ 22.6 with `--experimental-strip-types`. Per-machine 
 | `.github/workflows/release.yml` | On `vX.Y.Z` tags: builds seven platforms (no Windows arm64 yet; it runs the x86_64 build) and publishes a GitHub Release with `SHA256SUMS`; builds the image for amd64 + arm64 and the classic image for amd64 and pushes `axxapy/mademind` to Docker Hub (`X.Y.Z`, `X.Y`, `latest`; `-classic` variants and `classic`); then points `Formula/mademind.rb` at the release and pushes that to `master` (newest tag only) |
 | `.github/workflows/ci.yml`      | On pull requests and `master`: fmt, clippy, tests for both feature sets; client and script checks                                                                                                                                                                                                                       |
 
-`rqmd-core` and `rqmd-mcp` are built from `vendor/` (why, and what differs from upstream: `vendor/README.md`). `llama-cpp-2` and `llama-cpp-sys-2` are pinned exactly there, because their API changes in patch releases. TLS is rustls everywhere; nothing links OpenSSL. mademind's own HTTP client trusts the bundled Mozilla roots, rqmd's model downloader the system's CA store.
+`rqmd-core` is built from `vendor/` (why, and what differs from upstream: `vendor/README.md`). `llama-cpp-2` and `llama-cpp-sys-2` are pinned exactly there, because their API changes in patch releases. TLS is rustls everywhere; nothing links OpenSSL. mademind's own HTTP client trusts the bundled Mozilla roots, rqmd's model downloader the system's CA store.

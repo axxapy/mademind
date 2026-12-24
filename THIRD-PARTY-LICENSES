@@ -2,7 +2,9 @@ mademind is licensed under the AGPL-3.0 (see LICENSE). It includes code from
 these projects, under their own licenses:
 
   rqmd  https://github.com/stn/rqmd
-        vendor/ holds patched copies of its search engine and MCP server.
+        vendor/rqmd-core is a patched copy of its search engine;
+        src/engine/tools.rs, src/engine/mcp.rs, src/engine/wire_tests.rs and
+        src/engine/testdata/wire.json are derived from its MCP server.
 
   qmd   https://github.com/tobi/qmd
         rqmd is a Rust port of qmd and includes portions derived from it.

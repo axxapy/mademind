@@ -1,62 +1,72 @@
-//! MCP handler for the builtin engine: rqmd-mcp's `QmdMcpServer` with live
-//! `instructions`.
+//! MCP server of the builtin engine: describes the tools (tools.rs) and runs
+//! them on the store's thread.
 //!
-//! rqmd-mcp builds the instructions (document count, collections, "no
-//! embeddings yet") once, when the server is created — before mademind has
-//! indexed or embedded anything — and serves that text for the life of the
-//! process. This wrapper passes every request through and only swaps the
-//! instructions for a header built from the latest index status, which the
-//! writer threads refresh after each update and embed. The static rest of
-//! rqmd's text (search syntax, examples, retrieval, tips) is kept as is.
+//! The `instructions` a client gets on connecting name the document count, the
+//! collections and whether semantic search works yet, so they are rebuilt from
+//! the index after each update and embed.
 //!
-//! It also fits the tools to how they are used: `query` doesn't rerank unless
-//! asked to, and the texts name the user's words for these notes. The stdio
-//! proxy (clients/mcp-stdio-proxy.ts) does the same for servers that don't, and
-//! recognises these texts to not add its own on top; keep the two in step.
+//! `query` doesn't rerank unless asked to, and the texts name the user's words
+//! for these notes. The stdio proxy (clients/mcp-stdio-proxy.ts) does the same
+//! for servers that don't, and recognises these texts to not add its own on
+//! top; keep the two in step.
+//!
+//! Derived from rqmd-mcp 0.2.1, (c) 2026 Akira Ishino, a port of qmd's MCP
+//! server, (c) 2024-2026 Tobi Lütke; both MIT, see THIRD-PARTY-LICENSES.
 
 use std::sync::{Arc, RwLock};
 
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, ListResourceTemplatesResult, ListToolsResult,
-    PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResponse, ServerConfig, Tool,
+    PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResponse, ResourceTemplate,
+    ServerCapabilities, ServerConfig,
 };
 use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{ErrorData as McpError, ServerHandler};
 use rqmd_core::RqmdStore;
-use rqmd_mcp::QmdMcpServer;
 use serde_json::Value;
+
+use super::tools;
+use super::worker::StoreThread;
+use crate::client::percent_decode;
 
 /// The names users actually say ("search qmd for X"), so agents map them to
 /// these tools.
-const ALIASES: &str = "This is the user's notes / knowledge base; they may call it \"qmd\", \"kb\", \"mademind\", \"the knowledge base\" or \"my notes\".";
+pub const ALIASES: &str = "This is the user's notes / knowledge base; they may call it \"qmd\", \"kb\", \"mademind\", \"the knowledge base\" or \"my notes\".";
 
-const RERANK_DESCRIPTION: &str = "Rerank results using LLM (default: false, <1s hybrid BM25+vector). true = query expansion + CPU rerank, minutes per novel query; use only when a fast query misses.";
+/// The part of the instructions that doesn't depend on the index.
+const USAGE: &str = "\
+Search: Use `query` with sub-queries (lex/vec/hyde):
+  - type:'lex' — BM25 keyword search (exact terms, fast)
+  - type:'vec' — semantic vector search (meaning-based)
+  - type:'hyde' — hypothetical document (write what the answer looks like)
+
+  Always provide `intent` on every search call to disambiguate and improve snippets.
+
+Examples:
+  Quick keyword lookup: [{type:'lex', query:'error handling'}]
+  Semantic search: [{type:'vec', query:'how to handle errors gracefully'}]
+  Best results: [{type:'lex', query:'error'}, {type:'vec', query:'error handling best practices'}]
+  With intent: searches=[{type:'lex', query:'performance'}], intent='web page load times'
+
+Retrieval:
+  - `get` — single document by path or docid (#abc123). Supports line offset (`file.md:100`).
+  - `multi_get` — batch retrieve by glob (`journals/2025-05*.md`) or comma-separated list.
+
+Tips:
+  - File paths in results are relative to their collection.
+  - Use `minScore: 0.5` to filter low-confidence results.
+  - Results include a `context` field describing the content type.";
 
 /// Latest instructions, shared between the engine's writers and every MCP
-/// session (reads).
-#[derive(Clone)]
-pub struct Instructions {
-    text: Arc<RwLock<Option<String>>>,
-    /// rqmd's static part, from "Search:" on.
-    tail: Option<String>,
-}
+/// request (reads). None until the index status could be read.
+#[derive(Clone, Default)]
+pub struct Instructions(Arc<RwLock<Option<String>>>);
 
 impl Instructions {
-    pub fn new(server: &QmdMcpServer) -> Self {
-        let tail = server
-            .get_info()
-            .instructions
-            .and_then(|s| s.find("Search:").map(|i| s[i..].to_string()));
-        Instructions {
-            text: Arc::new(RwLock::new(None)),
-            tail,
-        }
-    }
-
     /// Rebuild from the store's current status (writer threads).
     pub fn refresh(&self, store: &RqmdStore) {
         // Locked before looking, so an older status never replaces a newer one.
-        let Ok(mut current) = self.text.write() else {
+        let Ok(mut current) = self.0.write() else {
             return;
         };
         let Ok(status) = store.status() else { return };
@@ -68,12 +78,11 @@ impl Instructions {
             &names,
             status.has_vector_index,
             status.needs_embedding,
-            self.tail.as_deref(),
         ));
     }
 
     fn current(&self) -> Option<String> {
-        self.text.read().ok().and_then(|t| t.clone())
+        self.0.read().ok().and_then(|t| t.clone())
     }
 }
 
@@ -83,7 +92,6 @@ fn render(
     collections: &[&str],
     has_vectors: bool,
     needs_embedding: i64,
-    tail: Option<&str>,
 ) -> String {
     let mut lines = vec![
         ALIASES.to_string(),
@@ -118,96 +126,98 @@ fn render(
             "Note: {needs_embedding} documents are not embedded yet (that runs in the background); vec/hyde may miss them until then."
         ));
     }
-    if let Some(t) = tail {
-        lines.push(String::new());
-        lines.push(t.to_string());
-    }
+    lines.push(String::new());
+    lines.push(USAGE.into());
     lines.join("\n")
 }
 
-/// Describe `query` as [`McpServer::call_tool`] runs it.
-fn annotate(tool: &mut Tool) {
-    if tool.name != "query" {
-        return;
-    }
-    let description = tool.description.as_deref().unwrap_or_default();
-    tool.description = Some(format!("{ALIASES} {description}").into());
-    let rerank = Arc::make_mut(&mut tool.input_schema)
-        .get_mut("properties")
-        .and_then(|p| p.get_mut("rerank"))
-        .and_then(Value::as_object_mut);
-    if let Some(r) = rerank {
-        r.insert("default".into(), false.into());
-        r.insert("description".into(), RERANK_DESCRIPTION.into());
-    }
-}
-
-/// `QmdMcpServer` with `get_info` answering from [`Instructions`], and `query`
-/// not reranking by default.
+/// One per request; clones share the store thread and the instructions.
 #[derive(Clone)]
 pub struct McpServer {
-    inner: QmdMcpServer,
+    store: StoreThread,
     instructions: Instructions,
 }
 
 impl McpServer {
-    pub fn new(inner: QmdMcpServer, instructions: Instructions) -> Self {
+    pub fn new(store: StoreThread, instructions: Instructions) -> Self {
         McpServer {
-            inner,
+            store,
             instructions,
         }
     }
 }
 
+/// The store thread ended (it panicked).
+pub fn store_gone(_: anyhow::Error) -> McpError {
+    McpError::internal_error("rqmd store worker is unavailable", None)
+}
+
 impl ServerHandler for McpServer {
     fn get_info(&self) -> ServerConfig {
-        let mut info = self.inner.get_info();
-        if let Some(text) = self.instructions.current() {
-            info.instructions = Some(text);
-        }
+        let mut info = ServerConfig::default();
+        info.capabilities = ServerCapabilities::builder()
+            .enable_tools()
+            .enable_resources()
+            .build();
+        // What clients have seen since the tools came from rqmd-mcp; they may
+        // key their settings on it.
+        info.server_info.name = "rqmd".into();
+        info.server_info.version = "0.2.1".into();
+        info.instructions = self.instructions.current();
         info
     }
 
     async fn list_tools(
         &self,
-        request: Option<PaginatedRequestParams>,
-        context: RequestContext<RoleServer>,
+        _: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
-        let mut result = self.inner.list_tools(request, context).await?;
-        result.tools.iter_mut().for_each(annotate);
-        Ok(result)
+        Ok(ListToolsResult::with_all_items(tools::definitions()))
     }
 
     async fn call_tool(
         &self,
-        mut request: CallToolRequestParams,
-        context: RequestContext<RoleServer>,
+        request: CallToolRequestParams,
+        _: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
-        // rqmd's default is true: LLM query expansion and reranking on the CPU
-        // take minutes, longer than many clients wait.
-        if request.name == "query" {
-            let args = request.arguments.get_or_insert_default();
-            if args.get("rerank").is_none_or(Value::is_null) {
-                args.insert("rerank".into(), false.into());
-            }
-        }
-        self.inner.call_tool(request, context).await
+        let args = Value::Object(request.arguments.unwrap_or_default());
+        let result = self
+            .store
+            .run(move |store, rt| rt.block_on(tools::call(store, &request.name, args)))
+            .await
+            .map_err(store_gone)??;
+        Ok(result.into())
     }
 
     async fn list_resource_templates(
         &self,
-        request: Option<PaginatedRequestParams>,
-        context: RequestContext<RoleServer>,
+        _: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
     ) -> Result<ListResourceTemplatesResult, McpError> {
-        self.inner.list_resource_templates(request, context).await
+        // {+path} keeps its slashes (RFC 6570). There is no list of documents:
+        // search finds them.
+        let template = ResourceTemplate::new("qmd://{+path}", "document")
+            .with_title("RQMD Document")
+            .with_description(
+                "A markdown document from your rqmd knowledge base. Use search tools to discover documents.",
+            )
+            .with_mime_type("text/markdown");
+        Ok(ListResourceTemplatesResult::with_all_items(vec![template]))
     }
 
     async fn read_resource(
         &self,
         request: ReadResourceRequestParams,
-        context: RequestContext<RoleServer>,
+        _: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, McpError> {
-        self.inner.read_resource(request, context).await
+        let uri = request.uri;
+        let path = percent_decode(uri.strip_prefix("qmd://").unwrap_or(&uri));
+        let result = self
+            .store
+            .run(move |store, _| tools::read_resource(store, &path, uri))
+            .await
+            .map_err(store_gone)??;
+        Ok(result.into())
     }
 }
 
@@ -216,28 +226,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn render_reports_live_counts_and_keeps_the_tail() {
-        let t = render(
-            256,
-            Some("notes"),
-            &["a", "b"],
-            true,
-            0,
-            Some("Search: ..."),
-        );
+    fn render_reports_live_counts_and_the_usage() {
+        let t = render(256, Some("notes"), &["a", "b"], true, 0);
         assert!(t.starts_with(ALIASES));
         assert!(t.contains("\nmademind: search engine over 256 markdown documents."));
         assert!(t.contains("Context: notes"));
         assert!(t.contains("Collections (scope with `collections` parameter): a, b"));
         assert!(!t.contains("Note:"));
-        assert!(t.ends_with("Search: ..."));
+        assert!(t.ends_with(USAGE));
     }
 
     #[test]
     fn render_never_tells_the_agent_to_run_embed() {
-        let none = render(0, None, &[], false, 0, None);
+        let none = render(0, None, &[], false, 0);
         assert!(none.contains("not ready yet"));
-        let some = render(10, None, &[], true, 3, None);
+        let some = render(10, None, &[], true, 3);
         assert!(some.contains("3 documents are not embedded yet"));
         assert!(!none.contains("rqmd embed") && !some.contains("rqmd embed"));
     }

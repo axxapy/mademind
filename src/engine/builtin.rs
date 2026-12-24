@@ -1,23 +1,18 @@
-//! Builtin engine: rqmd (rqmd-core + rqmd-mcp) linked into this binary.
+//! Builtin engine: rqmd's search engine (rqmd-core) linked into this binary.
 //!
-//! Three handles on the same SQLite index (WAL):
-//!   * the query side — rqmd-mcp's `QmdMcpServer`, which moves its store onto
-//!     its own worker thread; serves /mcp, /query, /search, /health.
-//!   * two writers, each on a thread with its own runtime, which keeps blocking
-//!     SQLite and llama.cpp work off the HTTP runtime: "indexer" runs updates,
-//!     "embedder" embeddings. An embed run can take half an hour, and updates
-//!     must not wait for it. They can overlap because rqmd holds SQLite's
-//!     write lock for single statements only, never across a model call, and
-//!     the busy timeout covers those. Vectors are stored by content hash, so a
-//!     note that changes or disappears while it is being embedded leaves
-//!     unused vectors behind at worst (as any later edit does), never wrong
-//!     ones; content already gone when its batch starts is skipped.
-//!
-//! rqmd-mcp keeps its axum router private, so `router()` rebuilds the same
-//! surface from its public pieces (mirrors rqmd-mcp 0.2.1 `http.rs`, MIT).
+//! Three handles on the same SQLite index (WAL), each on its own thread
+//! (worker.rs):
+//!   * "queries" serves /mcp, /query and /search, one request at a time.
+//!   * two writers: "indexer" runs updates, "embedder" embeddings. An embed run
+//!     can take half an hour, and updates must not wait for it. They can
+//!     overlap because rqmd holds SQLite's write lock for single statements
+//!     only, never across a model call, and the busy timeout covers those.
+//!     Vectors are stored by content hash, so a note that changes or disappears
+//!     while it is being embedded leaves unused vectors behind at worst (as any
+//!     later edit does), never wrong ones; content already gone when its batch
+//!     starts is skipped.
 
-use std::sync::{mpsc, Arc};
-use std::thread;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
@@ -29,63 +24,22 @@ use axum::{Json, Router};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use rqmd_core::{RqmdStore, RqmdStoreOptions, StoreOpsEmbedOptions, UpdateOptions};
-use rqmd_mcp::QmdMcpServer;
 use serde_json::{json, Value};
-use tokio::sync::oneshot;
+use tokio::runtime::Runtime;
 
-use super::mcp::{Instructions, McpServer};
+use super::mcp::{store_gone, Instructions, McpServer};
+use super::tools::{self, QueryArgs};
+use super::worker::StoreThread;
 use super::EmbedStats;
 use crate::config::{Config, EmbedConfig, EngineConfig};
 
 /// How long a writer waits on a locked database before SQLITE_BUSY.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
 
-type Task = Box<dyn FnOnce(&mut RqmdStore, &tokio::runtime::Runtime) + Send>;
-
-/// A thread that owns a store and runs tasks on it one at a time, until the
-/// engine is dropped. After each task it refreshes the MCP instructions.
-struct Writer(mpsc::Sender<Task>);
-
-impl Writer {
-    fn spawn(
-        name: &str,
-        mut store: RqmdStore,
-        instructions: Instructions,
-    ) -> anyhow::Result<Writer> {
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
-        let (tx, rx) = mpsc::channel::<Task>();
-        thread::Builder::new()
-            .name(name.into())
-            .spawn(move || {
-                while let Ok(task) = rx.recv() {
-                    task(&mut store, &rt);
-                    instructions.refresh(&store);
-                }
-                rt.block_on(store.close());
-            })
-            .with_context(|| format!("spawning {name} thread"))?;
-        Ok(Writer(tx))
-    }
-
-    async fn run<T: Send + 'static>(
-        &self,
-        f: impl FnOnce(&mut RqmdStore, &tokio::runtime::Runtime) -> T + Send + 'static,
-    ) -> anyhow::Result<T> {
-        let (tx, rx) = oneshot::channel();
-        let task: Task = Box::new(move |store, rt| {
-            let _ = tx.send(f(store, rt));
-        });
-        self.0.send(task).ok().context("indexer thread gone")?;
-        rx.await.context("indexer thread gone")
-    }
-}
-
 pub struct Builtin {
-    indexer: Writer,
-    embedder: Writer,
-    server: QmdMcpServer,
+    queries: StoreThread,
+    indexer: StoreThread,
+    embedder: StoreThread,
     instructions: Instructions,
     started: Instant,
 }
@@ -164,22 +118,20 @@ impl Builtin {
             config_path: None,
             config: Some(index),
         };
-        // Query side first: opening syncs the collections file into the DB.
-        let server = QmdMcpServer::new(open_store(opts.clone())?);
-        let writer = open_store(opts.clone())?;
-        let instructions = Instructions::new(&server);
-        instructions.refresh(&writer);
+        let store = open_store(opts.clone())?;
+        let instructions = Instructions::default();
+        instructions.refresh(&store);
         Ok(Builtin {
-            indexer: Writer::spawn("indexer", writer, instructions.clone())?,
-            embedder: Writer::spawn("embedder", open_store(opts)?, instructions.clone())?,
-            server,
+            queries: StoreThread::spawn("queries", store)?,
+            indexer: StoreThread::spawn("indexer", open_store(opts.clone())?)?,
+            embedder: StoreThread::spawn("embedder", open_store(opts)?)?,
             instructions,
             started: Instant::now(),
         })
     }
 
     pub fn router(&self) -> Router {
-        let server = McpServer::new(self.server.clone(), self.instructions.clone());
+        let server = McpServer::new(self.queries.clone(), self.instructions.clone());
         // Host validation is off: requests reach this router only through the
         // auth layer, and LAN clients send their own Host (rmcp's default
         // allows loopback names only). Stateless: every tool is a plain
@@ -193,36 +145,8 @@ impl Builtin {
                 .with_json_response(true)
                 .disable_allowed_hosts(),
         );
-        let handle = self.server.handle();
-        let query = move |body: Bytes| {
-            let handle = handle.clone();
-            async move {
-                let params: Value = match serde_json::from_slice(&body) {
-                    Ok(v) => v,
-                    Err(_) => return error_json(StatusCode::BAD_REQUEST, "Invalid JSON body"),
-                };
-                if !params.get("searches").map(Value::is_array).unwrap_or(false) {
-                    return error_json(
-                        StatusCode::BAD_REQUEST,
-                        "Missing required field: searches (array)",
-                    );
-                }
-                // The args type is rqmd-mcp's (unnameable here); inferred from run_query.
-                let args = match serde_json::from_value(params) {
-                    Ok(a) => a,
-                    Err(e) => {
-                        return error_json(
-                            StatusCode::BAD_REQUEST,
-                            &format!("Invalid request: {e}"),
-                        )
-                    }
-                };
-                match handle.run_query(args).await {
-                    Ok(items) => Json(json!({ "results": items })).into_response(),
-                    Err(e) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &e.message),
-                }
-            }
-        };
+        let queries = self.queries.clone();
+        let query = move |body: Bytes| rest_query(queries.clone(), body);
         let started = self.started;
         Router::new()
             .route(
@@ -237,10 +161,27 @@ impl Builtin {
             .fallback(|| async { (StatusCode::NOT_FOUND, "Not Found") })
     }
 
+    /// Run `f` on a writer's thread, then bring the MCP instructions up to date.
+    async fn write<T: Send + 'static>(
+        &self,
+        writer: &StoreThread,
+        f: impl FnOnce(&mut RqmdStore, &Runtime) -> T + Send + 'static,
+    ) -> anyhow::Result<T> {
+        let instructions = self.instructions.clone();
+        writer
+            .run(move |store, rt| {
+                let result = f(store, rt);
+                instructions.refresh(store);
+                result
+            })
+            .await
+    }
+
     pub async fn update(&self) -> anyhow::Result<String> {
         let r = self
-            .indexer
-            .run(|store, rt| rt.block_on(store.update(UpdateOptions::default())))
+            .write(&self.indexer, |store, rt| {
+                rt.block_on(store.update(UpdateOptions::default()))
+            })
             .await??;
         Ok(format!(
             "{} collection(s): {} new, {} updated, {} unchanged, {} removed; {} need embedding",
@@ -267,30 +208,52 @@ impl Builtin {
                 })
                 .collect()
         };
-        self.embedder
-            .run(move |store, rt| {
-                let (mut chunks, mut docs, mut errors) = (0, 0, 0);
-                for o in opts {
-                    let r = rt.block_on(store.embed(o))?;
-                    chunks += r.chunks_embedded as u64;
-                    docs += r.docs_processed as u64;
-                    errors += r.errors as u64;
-                }
-                Ok(EmbedStats {
-                    chunks: Some(chunks),
-                    docs: Some(docs),
-                    errors,
-                    summary: format!(
-                        "{chunks} chunk(s) from {docs} document(s), {errors} error(s)"
-                    ),
-                })
+        self.write(&self.embedder, move |store, rt| {
+            let (mut chunks, mut docs, mut errors) = (0, 0, 0);
+            for o in opts {
+                let r = rt.block_on(store.embed(o))?;
+                chunks += r.chunks_embedded as u64;
+                docs += r.docs_processed as u64;
+                errors += r.errors as u64;
+            }
+            Ok(EmbedStats {
+                chunks: Some(chunks),
+                docs: Some(docs),
+                errors,
+                summary: format!("{chunks} chunk(s) from {docs} document(s), {errors} error(s)"),
             })
-            .await?
+        })
+        .await?
     }
 
     /// Tear down the query side's LLM workers.
     pub async fn shutdown(&self) {
-        self.server.shutdown().await;
+        let stop = |store: &mut RqmdStore, rt: &Runtime| rt.block_on(store.shutdown());
+        let _ = self.queries.run(stop).await;
+    }
+}
+
+/// `POST /query` and `/search`: the `query` tool's search as plain JSON.
+async fn rest_query(queries: StoreThread, body: Bytes) -> Response {
+    let bad_request = |msg: &str| error_json(StatusCode::BAD_REQUEST, msg);
+    let Ok(params) = serde_json::from_slice::<Value>(&body) else {
+        return bad_request("Invalid JSON body");
+    };
+    if !params.get("searches").is_some_and(Value::is_array) {
+        return bad_request("Missing required field: searches (array)");
+    }
+    let args: QueryArgs = match serde_json::from_value(params) {
+        Ok(args) => args,
+        Err(e) => return bad_request(&format!("Invalid request: {e}")),
+    };
+    let found = queries
+        .run(move |store, rt| rt.block_on(tools::run_query(store, &args)))
+        .await
+        .map_err(store_gone)
+        .flatten();
+    match found {
+        Ok(hits) => Json(json!({ "results": hits })).into_response(),
+        Err(e) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &e.message),
     }
 }
 
@@ -516,7 +479,7 @@ mod tests {
     async fn updates_do_not_wait_for_an_embed_run() {
         let d = tmpdir("two-writers");
         let engine = Builtin::open(&notes_config(&d, &d)).unwrap();
-        let (release, blocked) = mpsc::channel::<()>();
+        let (release, blocked) = std::sync::mpsc::channel::<()>();
         std::fs::write(d.join("a.md"), "# A\n\ntext\n").unwrap();
         let embed = engine.embedder.run(move |_, _| blocked.recv().is_ok());
         let update = async {

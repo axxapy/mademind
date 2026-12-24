@@ -5,12 +5,12 @@ edition = "2021"
 license = "AGPL-3.0-only"
 
 [workspace]
-members = ["vendor/rqmd-core", "vendor/rqmd-mcp"]
+members = ["vendor/rqmd-core"]
 
 [features]
 default = ["builtin-engine"]
 # rqmd linked into the binary. Needs cmake + a C/C++ toolchain (llama.cpp).
-builtin-engine = ["dep:rqmd-core", "dep:rqmd-mcp", "dep:rmcp"]
+builtin-engine = ["dep:rqmd-core", "dep:rmcp"]
 # GPU backends for the builtin engine (llama.cpp). cuda needs the CUDA
 # toolkit at build time (nvcc; set CMAKE_CUDA_ARCHITECTURES to limit the
 # kernels built), vulkan needs the Vulkan headers and glslc.
@@ -33,9 +33,8 @@ serde = { version = "1.0.230", features = ["derive"] }
 sha2 = "0.11.3"
 tokio = { version = "1.55.0", features = ["rt-multi-thread", "macros", "time", "sync", "net", "signal"] }
 toml = "1.2.3"
-# The search engine: patched copies, see vendor/README.md.
+# The search engine: a patched copy, see vendor/README.md.
 rqmd-core = { path = "vendor/rqmd-core", optional = true }
-rqmd-mcp = { path = "vendor/rqmd-mcp", optional = true }
 rmcp = { version = "3.17.0", optional = true, default-features = false, features = ["server", "transport-streamable-http-server", "transport-streamable-http-server-session", "tower"] }
 serde_json = "1.0.157"
 

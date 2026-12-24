@@ -6,8 +6,12 @@ pub mod builtin;
 pub mod external;
 #[cfg(feature = "builtin-engine")]
 mod mcp;
+#[cfg(feature = "builtin-engine")]
+mod tools;
 #[cfg(all(test, feature = "builtin-engine"))]
 mod wire_tests;
+#[cfg(feature = "builtin-engine")]
+mod worker;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
