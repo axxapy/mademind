@@ -12,7 +12,7 @@
 //! indicate a fatal environment problem (no GPU drivers, etc.) that the
 //! caller cannot recover from.
 
-use std::sync::{Once, OnceLock};
+use std::sync::{Mutex, Once, OnceLock};
 
 use llama_cpp_2::llama_backend::LlamaBackend;
 use llama_cpp_2::{LogOptions, send_logs_to_tracing};
@@ -20,6 +20,10 @@ use llama_cpp_2::{LogOptions, send_logs_to_tracing};
 use crate::llm::error::{Error, Result};
 
 static BACKEND: OnceLock<LlamaBackend> = OnceLock::new();
+
+/// Serializes the one-shot init: of two threads that need the backend first at
+/// the same time, one would otherwise get `BackendAlreadyInitialized`.
+static INIT: Mutex<()> = Mutex::new(());
 
 /// Guards the one-shot install of the native log callback.
 static LOG_REDIRECT: Once = Once::new();
@@ -54,6 +58,10 @@ pub fn try_get() -> Result<&'static LlamaBackend> {
     if let Some(b) = BACKEND.get() {
         return Ok(b);
     }
+    let _init = INIT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(b) = BACKEND.get() {
+        return Ok(b);
+    }
     // Install before init so backend-enumeration logs are captured too.
     install_log_redirect();
     match LlamaBackend::init() {
@@ -67,5 +75,23 @@ pub fn try_get() -> Result<&'static LlamaBackend> {
             // surface a clear error.
             Err(Error::BackendInit(e.to_string()))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn concurrent_first_use_gets_one_backend() {
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    start.wait();
+                    try_get().unwrap();
+                });
+            }
+        });
     }
 }
