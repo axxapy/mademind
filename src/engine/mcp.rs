@@ -6,7 +6,7 @@
 //! indexed or embedded anything — and serves that text for the life of the
 //! process. This wrapper passes every request through and only swaps the
 //! instructions for a header built from the latest index status, which the
-//! indexer thread refreshes after each update and embed. The static rest of
+//! writer threads refresh after each update and embed. The static rest of
 //! rqmd's text (search syntax, examples, retrieval, tips) is kept as is.
 
 use std::sync::{Arc, RwLock};
@@ -20,7 +20,7 @@ use rmcp::{ErrorData as McpError, ServerHandler};
 use rqmd_core::RqmdStore;
 use rqmd_mcp::QmdMcpServer;
 
-/// Latest instructions, shared between the indexer (writes) and every MCP
+/// Latest instructions, shared between the engine's writers and every MCP
 /// session (reads).
 #[derive(Clone)]
 pub struct Instructions {
@@ -41,22 +41,23 @@ impl Instructions {
         }
     }
 
-    /// Rebuild from the store's current status (indexer thread).
+    /// Rebuild from the store's current status (writer threads).
     pub fn refresh(&self, store: &RqmdStore) {
+        // Locked before looking, so an older status never replaces a newer one.
+        let Ok(mut current) = self.text.write() else {
+            return;
+        };
         let Ok(status) = store.status() else { return };
         let context = store.get_global_context().ok().flatten();
         let names: Vec<&str> = status.collections.iter().map(|c| c.name.as_str()).collect();
-        let text = render(
+        *current = Some(render(
             status.total_documents,
             context.as_deref(),
             &names,
             status.has_vector_index,
             status.needs_embedding,
             self.tail.as_deref(),
-        );
-        if let Ok(mut t) = self.text.write() {
-            *t = Some(text);
-        }
+        ));
     }
 
     fn current(&self) -> Option<String> {

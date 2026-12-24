@@ -1,12 +1,17 @@
 //! Builtin engine: rqmd (rqmd-core + rqmd-mcp) linked into this binary.
 //!
-//! Two handles on the same SQLite index (WAL):
+//! Three handles on the same SQLite index (WAL):
 //!   * the query side — rqmd-mcp's `QmdMcpServer`, which moves its store onto
 //!     its own worker thread; serves /mcp, /query, /search, /health.
-//!   * the write side — owned by the "indexer" thread, which runs `update` and
-//!     `embed` jobs one at a time on its own runtime. Serializing them avoids
-//!     SQLITE_BUSY between the two writers, and keeps blocking SQLite and
-//!     llama.cpp work off the HTTP runtime.
+//!   * two writers, each on a thread with its own runtime, which keeps blocking
+//!     SQLite and llama.cpp work off the HTTP runtime: "indexer" runs updates,
+//!     "embedder" embeddings. An embed run can take half an hour, and updates
+//!     must not wait for it. They can overlap because rqmd holds SQLite's
+//!     write lock for single statements only, never across a model call, and
+//!     the busy timeout covers those. Vectors are stored by content hash, so a
+//!     note that changes or disappears while it is being embedded leaves
+//!     unused vectors behind at worst (as any later edit does), never wrong
+//!     ones; content already gone when its batch starts is skipped.
 //!
 //! rqmd-mcp keeps its axum router private, so `router()` rebuilds the same
 //! surface from its public pieces (mirrors rqmd-mcp 0.2.1 `http.rs`, MIT).
@@ -23,9 +28,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
-use rqmd_core::{
-    EmbedResult, RqmdStore, RqmdStoreOptions, StoreOpsEmbedOptions, UpdateOptions, UpdateResult,
-};
+use rqmd_core::{RqmdStore, RqmdStoreOptions, StoreOpsEmbedOptions, UpdateOptions};
 use rqmd_mcp::QmdMcpServer;
 use serde_json::{json, Value};
 use tokio::sync::oneshot;
@@ -37,16 +40,51 @@ use crate::config::{Config, EmbedConfig, EngineConfig};
 /// How long a writer waits on a locked database before SQLITE_BUSY.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
 
-enum Job {
-    Update(oneshot::Sender<anyhow::Result<UpdateResult>>),
-    Embed(
-        Vec<StoreOpsEmbedOptions>,
-        oneshot::Sender<anyhow::Result<EmbedResult>>,
-    ),
+type Task = Box<dyn FnOnce(&mut RqmdStore, &tokio::runtime::Runtime) + Send>;
+
+/// A thread that owns a store and runs tasks on it one at a time, until the
+/// engine is dropped. After each task it refreshes the MCP instructions.
+struct Writer(mpsc::Sender<Task>);
+
+impl Writer {
+    fn spawn(
+        name: &str,
+        mut store: RqmdStore,
+        instructions: Instructions,
+    ) -> anyhow::Result<Writer> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let (tx, rx) = mpsc::channel::<Task>();
+        thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                while let Ok(task) = rx.recv() {
+                    task(&mut store, &rt);
+                    instructions.refresh(&store);
+                }
+                rt.block_on(store.close());
+            })
+            .with_context(|| format!("spawning {name} thread"))?;
+        Ok(Writer(tx))
+    }
+
+    async fn run<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut RqmdStore, &tokio::runtime::Runtime) -> T + Send + 'static,
+    ) -> anyhow::Result<T> {
+        let (tx, rx) = oneshot::channel();
+        let task: Task = Box::new(move |store, rt| {
+            let _ = tx.send(f(store, rt));
+        });
+        self.0.send(task).ok().context("indexer thread gone")?;
+        rx.await.context("indexer thread gone")
+    }
 }
 
 pub struct Builtin {
-    jobs: mpsc::Sender<Job>,
+    indexer: Writer,
+    embedder: Writer,
     server: QmdMcpServer,
     instructions: Instructions,
     started: Instant,
@@ -128,18 +166,12 @@ impl Builtin {
         };
         // Query side first: opening syncs the collections file into the DB.
         let server = QmdMcpServer::new(open_store(opts.clone())?);
-        let writer = open_store(opts)?;
+        let writer = open_store(opts.clone())?;
         let instructions = Instructions::new(&server);
         instructions.refresh(&writer);
-
-        let (jobs, rx) = mpsc::channel::<Job>();
-        let live = instructions.clone();
-        thread::Builder::new()
-            .name("indexer".into())
-            .spawn(move || run_indexer(writer, rx, live))
-            .context("spawning indexer thread")?;
         Ok(Builtin {
-            jobs,
+            indexer: Writer::spawn("indexer", writer, instructions.clone())?,
+            embedder: Writer::spawn("embedder", open_store(opts)?, instructions.clone())?,
             server,
             instructions,
             started: Instant::now(),
@@ -206,11 +238,10 @@ impl Builtin {
     }
 
     pub async fn update(&self) -> anyhow::Result<String> {
-        let (tx, rx) = oneshot::channel();
-        self.jobs
-            .send(Job::Update(tx))
-            .context("indexer thread gone")?;
-        let r = rx.await.context("indexer thread gone")??;
+        let r = self
+            .indexer
+            .run(|store, rt| rt.block_on(store.update(UpdateOptions::default())))
+            .await??;
         Ok(format!(
             "{} collection(s): {} new, {} updated, {} unchanged, {} removed; {} need embedding",
             r.collections, r.indexed, r.updated, r.unchanged, r.removed, r.needs_embedding
@@ -236,20 +267,25 @@ impl Builtin {
                 })
                 .collect()
         };
-        let (tx, rx) = oneshot::channel();
-        self.jobs
-            .send(Job::Embed(opts, tx))
-            .context("indexer thread gone")?;
-        let r = rx.await.context("indexer thread gone")??;
-        Ok(EmbedStats {
-            chunks: Some(r.chunks_embedded as u64),
-            docs: Some(r.docs_processed as u64),
-            errors: r.errors as u64,
-            summary: format!(
-                "{} chunk(s) from {} document(s), {} error(s)",
-                r.chunks_embedded, r.docs_processed, r.errors
-            ),
-        })
+        self.embedder
+            .run(move |store, rt| {
+                let (mut chunks, mut docs, mut errors) = (0, 0, 0);
+                for o in opts {
+                    let r = rt.block_on(store.embed(o))?;
+                    chunks += r.chunks_embedded as u64;
+                    docs += r.docs_processed as u64;
+                    errors += r.errors as u64;
+                }
+                Ok(EmbedStats {
+                    chunks: Some(chunks),
+                    docs: Some(docs),
+                    errors,
+                    summary: format!(
+                        "{chunks} chunk(s) from {docs} document(s), {errors} error(s)"
+                    ),
+                })
+            })
+            .await?
     }
 
     /// Tear down the query side's LLM workers.
@@ -260,53 +296,6 @@ impl Builtin {
 
 fn error_json(status: StatusCode, msg: &str) -> Response {
     (status, Json(json!({ "error": msg }))).into_response()
-}
-
-/// Owns the write-side store; runs jobs in arrival order until the engine is
-/// dropped. After each job, refreshes the MCP instructions from the index.
-fn run_indexer(mut store: RqmdStore, rx: mpsc::Receiver<Job>, instructions: Instructions) {
-    let rt = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(rt) => rt,
-        Err(e) => {
-            eprintln!("mademind: indexer runtime failed: {e}");
-            return;
-        }
-    };
-    while let Ok(job) = rx.recv() {
-        match job {
-            Job::Update(reply) => {
-                let r = rt.block_on(store.update(UpdateOptions::default()));
-                instructions.refresh(&store);
-                let _ = reply.send(r.map_err(Into::into));
-            }
-            Job::Embed(opts, reply) => {
-                let r = rt.block_on(async {
-                    let mut total = EmbedResult {
-                        docs_processed: 0,
-                        chunks_embedded: 0,
-                        errors: 0,
-                        failures: vec![],
-                        duration_ms: 0,
-                    };
-                    for o in opts {
-                        let r = store.embed(o).await?;
-                        total.docs_processed += r.docs_processed;
-                        total.chunks_embedded += r.chunks_embedded;
-                        total.errors += r.errors;
-                        total.failures.extend(r.failures);
-                        total.duration_ms += r.duration_ms;
-                    }
-                    Ok::<_, rqmd_core::Error>(total)
-                });
-                instructions.refresh(&store);
-                let _ = reply.send(r.map_err(Into::into));
-            }
-        }
-    }
-    rt.block_on(store.close());
 }
 
 #[cfg(test)]
@@ -506,6 +495,201 @@ mod tests {
         for hit in &indexed {
             assert_eq!(serve(&format!("notes/{hit}")).status(), 200, "{hit}");
         }
+        engine.shutdown().await;
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    fn notes_config(d: &std::path::Path, notes: &std::path::Path) -> Config {
+        let mut cfg = Config::default();
+        cfg.engine.db = d.join("index.sqlite").to_string_lossy().into();
+        cfg.collections.insert(
+            "notes".into(),
+            CollectionConfig {
+                path: notes.to_string_lossy().into(),
+                ..CollectionConfig::default()
+            },
+        );
+        cfg
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn updates_do_not_wait_for_an_embed_run() {
+        let d = tmpdir("two-writers");
+        let engine = Builtin::open(&notes_config(&d, &d)).unwrap();
+        let (release, blocked) = mpsc::channel::<()>();
+        std::fs::write(d.join("a.md"), "# A\n\ntext\n").unwrap();
+        let embed = engine.embedder.run(move |_, _| blocked.recv().is_ok());
+        let update = async {
+            let r = tokio::time::timeout(Duration::from_secs(5), engine.update()).await;
+            release.send(()).unwrap();
+            r.expect("update must not wait").unwrap()
+        };
+        let (embedded, summary) = tokio::join!(embed, update);
+        assert!(embedded.unwrap());
+        assert!(summary.contains("1 new"), "{summary}");
+        engine.shutdown().await;
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// An embedding model that takes its time and knows three dimensions.
+    struct SlowLlm;
+
+    #[async_trait::async_trait]
+    impl rqmd_core::Llm for SlowLlm {
+        async fn embed(
+            &self,
+            text: &str,
+            _: rqmd_core::llm::types::EmbedOptions,
+        ) -> rqmd_core::llm::Result<Option<rqmd_core::llm::types::EmbeddingResult>> {
+            Ok(Some(rqmd_core::llm::types::EmbeddingResult {
+                embedding: vec![1.0, text.len() as f32, 0.5],
+                model: "slow".into(),
+            }))
+        }
+        async fn embed_batch(
+            &self,
+            texts: &[String],
+            opts: rqmd_core::llm::types::EmbedOptions,
+        ) -> rqmd_core::llm::Result<Vec<Option<rqmd_core::llm::types::EmbeddingResult>>> {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            let mut out = vec![];
+            for t in texts {
+                out.push(self.embed(t, opts.clone()).await?);
+            }
+            Ok(out)
+        }
+        async fn tokenize(&self, text: &str) -> rqmd_core::llm::Result<Vec<rqmd_core::LlamaToken>> {
+            Ok(text
+                .chars()
+                .map(|c| rqmd_core::LlamaToken(c as i32))
+                .collect())
+        }
+        async fn detokenize(
+            &self,
+            tokens: &[rqmd_core::LlamaToken],
+        ) -> rqmd_core::llm::Result<String> {
+            Ok(tokens
+                .iter()
+                .filter_map(|t| char::from_u32(t.0 as u32))
+                .collect())
+        }
+        async fn generate(
+            &self,
+            _: &str,
+            _: rqmd_core::llm::types::GenerateOptions,
+        ) -> rqmd_core::llm::Result<Option<rqmd_core::llm::types::GenerateResult>> {
+            unimplemented!()
+        }
+        async fn model_exists(
+            &self,
+            _: &str,
+        ) -> rqmd_core::llm::Result<rqmd_core::llm::types::ModelInfo> {
+            unimplemented!()
+        }
+        async fn expand_query(
+            &self,
+            _: &str,
+            _: rqmd_core::llm::types::ExpandQueryOptions,
+        ) -> rqmd_core::llm::Result<Vec<rqmd_core::llm::types::Queryable>> {
+            unimplemented!()
+        }
+        async fn rerank(
+            &self,
+            _: &str,
+            _: &[rqmd_core::llm::types::RerankDocument],
+            _: rqmd_core::llm::types::RerankOptions,
+        ) -> rqmd_core::llm::Result<rqmd_core::llm::types::RerankResult> {
+            unimplemented!()
+        }
+        async fn dispose(&self) {}
+    }
+
+    /// Notes change, appear and disappear while rqmd embeds them on another
+    /// connection: every update succeeds, and the index ends up complete.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn notes_change_while_they_are_embedded() {
+        let d = tmpdir("embed-race");
+        let notes = d.join("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+        let write = |i: usize, text: &str| {
+            let body = format!("# Note {i}\n\n{text} {i}\n");
+            std::fs::write(notes.join(format!("n{i:03}.md")), body).unwrap();
+        };
+        (0..60).for_each(|i| write(i, "first"));
+        let cfg = notes_config(&d, &notes);
+        let engine = Builtin::open(&cfg).unwrap();
+        engine.update().await.unwrap();
+
+        let db = cfg.engine.db_path();
+        let embed_all = move |_: &mut RqmdStore, rt: &tokio::runtime::Runtime| {
+            let mut store = rqmd_core::Store::open(&db).unwrap();
+            store
+                .with_connection(|c| c.busy_timeout(BUSY_TIMEOUT))
+                .unwrap();
+            let opts = StoreOpsEmbedOptions {
+                max_docs_per_batch: Some(3),
+                ..Default::default()
+            };
+            rt.block_on(rqmd_core::store_ops::generate_embeddings(
+                &mut store,
+                Arc::new(SlowLlm),
+                opts,
+            ))
+            .unwrap()
+        };
+        let embedding = engine.embedder.run(embed_all.clone());
+        tokio::pin!(embedding);
+        let mut overlapped = 0;
+        let first = loop {
+            tokio::select! {
+                biased;
+                r = &mut embedding => break r.unwrap(),
+                // the last notes are embedded last: change those in between
+                _ = tokio::time::sleep(Duration::from_millis(20)) => {
+                    let i = overlapped;
+                    write(59 - i % 20, &format!("changed {i}"));
+                    let _ = std::fs::remove_file(notes.join(format!("n{:03}.md", 39 - i % 20)));
+                    write(100 + i, "new");
+                    engine.update().await.unwrap();
+                    overlapped += 1;
+                }
+            }
+        };
+        assert_eq!(first.errors, 0, "{:?}", first.failures);
+        assert!(overlapped >= 5, "only {overlapped} updates during the run");
+
+        // The next run picks up what the first one couldn't know about.
+        engine.update().await.unwrap();
+        assert_eq!(engine.embedder.run(embed_all).await.unwrap().errors, 0);
+        let on_disk = std::fs::read_dir(&notes).unwrap().count() as i64;
+        let count = |sql: &'static str| {
+            engine.indexer.run(move |store, _| {
+                let one = |c: &rqmd_core::db::Connection| c.query_row(sql, [], |r| r.get(0));
+                store.internal().with_connection(one).unwrap()
+            })
+        };
+        let docs: i64 = count("SELECT count(*) FROM documents WHERE active = 1")
+            .await
+            .unwrap();
+        assert_eq!(docs, on_disk);
+        let embedded: i64 = count(
+            "SELECT count(DISTINCT d.id) FROM documents d JOIN content_vectors v ON v.hash = d.hash
+             JOIN vectors_vec x ON x.hash_seq = v.hash || '_' || v.seq WHERE d.active = 1",
+        )
+        .await
+        .unwrap();
+        assert_eq!(embedded, on_disk);
+        let half_written: i64 = count(
+            "SELECT (SELECT count(*) FROM content_vectors) - (SELECT count(*) FROM vectors_vec)",
+        )
+        .await
+        .unwrap();
+        assert_eq!(half_written, 0);
+        let intact: i64 =
+            count("SELECT count(*) FROM pragma_integrity_check WHERE integrity_check = 'ok'")
+                .await
+                .unwrap();
+        assert_eq!(intact, 1);
         engine.shutdown().await;
         let _ = std::fs::remove_dir_all(&d);
     }

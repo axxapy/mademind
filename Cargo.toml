@@ -40,6 +40,7 @@ rmcp = { version = "3.17.0", optional = true, default-features = false, features
 serde_json = "1.0.157"
 
 [dev-dependencies]
+async-trait = "0.1"
 tower = { version = "0.5.3", features = ["util"] }
 
 [profile.release]

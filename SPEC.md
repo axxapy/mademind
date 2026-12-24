@@ -28,8 +28,8 @@ Notes are only ever read. The index and models live in a cache directory.
 rqmd (`rqmd-core` + `rqmd-mcp` 0.2.1, patched copies in `vendor/`) linked into the binary (cargo feature `builtin-engine`, on by default).
 
 - **Query side:** rqmd-mcp's `QmdMcpServer` owns one store handle on its own worker thread. mademind mounts its MCP service at `/mcp` and re-creates rqmd-mcp's REST routes (`/query`, `/search`, `/health`), since rqmd-mcp keeps its router private. rmcp's Host-header check is disabled; the auth layer is the access control.
-- **Write side:** an `indexer` thread owns a second store handle and runs update and embed jobs one at a time on its own runtime.
-- Both handles open the same SQLite index (WAL) with a 30 s busy timeout.
+- **Write side:** two threads with a store handle and a runtime of their own: `indexer` runs updates, `embedder` embed runs, so that notes stay searchable by keyword during a long embed run. rqmd holds SQLite's write lock only for single statements, never during a model call. Vectors are stored by content hash: a note that changes while it is being embedded is picked up by the next run.
+- All handles open the same SQLite index (WAL) with a 30 s busy timeout.
 - Collections are passed inline from `config.toml`; opening a store syncs them into the index (added, changed and removed collections).
 - Settings reach rqmd and llama.cpp through environment variables set at startup, before any thread exists (§5.3).
 

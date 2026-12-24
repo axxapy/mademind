@@ -72,7 +72,7 @@ Where things are:
 | `src/host.rs`            | Host names accepted without a signature (DNS rebinding)                                      |
 | `src/files.rs`           | `/file`                                                                                      |
 | `src/scope.rs`           | which files a collection covers (same rules as the engine's indexer)                         |
-| `src/engine/builtin.rs`  | rqmd in-process: query side + indexer thread                                                 |
+| `src/engine/builtin.rs`  | rqmd in-process: query side, update thread, embed thread                                     |
 | `src/engine/mcp.rs`      | MCP handler: rqmd-mcp server with instructions rebuilt from the live index                   |
 | `src/engine/external.rs` | qmd child process: supervisor, proxy, `update`/`embed` commands                              |
 | `src/watcher.rs`         | inotify + debounce                                                                           |
