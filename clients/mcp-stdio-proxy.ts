@@ -16,7 +16,7 @@
 //                 "command": "bun",
 //                 "args": ["<this-file>", "http://127.0.0.1:8888/mcp"] }
 
-import { authHeaders } from "./lib/auth.ts";
+import { signedFetch } from "./lib/auth.ts";
 import { serverUrl } from "./lib/config.ts";
 
 // Server: argv, else client.json / MADEMIND_URL (lib/config.ts).
@@ -52,10 +52,9 @@ async function forward(msg: any) {
   const headers: Record<string, string> = {
     "content-type": "application/json",
     accept: "application/json, text/event-stream",
-    ...authHeaders("POST", UPSTREAM, body),
   };
   if (sessionId) headers["mcp-session-id"] = sessionId;
-  const res = await fetch(UPSTREAM, { method: "POST", headers, body });
+  const res = await signedFetch(UPSTREAM, { method: "POST", headers, body });
   // An unknown session (server restarted): forget it so the client's next
   // `initialize` starts a fresh one instead of failing forever.
   if (res.status === 404 && sessionId) sessionId = undefined;

@@ -20,7 +20,7 @@
 
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { authHeaders, backend, clientId, keyFile, loadSeed, publicKeyLine } from "./lib/auth.ts";
+import { backend, clientId, keyFile, loadSeed, publicKeyLine, signedFetch } from "./lib/auth.ts";
 import { localPath, serverUrl } from "./lib/config.ts";
 
 const BASE = serverUrl();
@@ -45,9 +45,8 @@ async function main(cmd: string | undefined, rest: string[]): Promise<number> {
       const [method, rawPath, body] = rest;
       if (!method || !rawPath) throw new Error(USAGE);
       const url = BASE + (rawPath.startsWith("/") ? rawPath : `/${rawPath}`);
-      const headers: Record<string, string> = authHeaders(method, url, body ?? "");
-      if (body) headers["content-type"] = "application/json";
-      const res = await fetch(url, { method: method.toUpperCase(), headers, body: body || undefined });
+      const headers: Record<string, string> = body ? { "content-type": "application/json" } : {};
+      const res = await signedFetch(url, { method, headers, body });
       // /file: the real name of what was served, and where it is on this machine.
       const real = res.headers.get("x-mademind-file");
       if (real) {

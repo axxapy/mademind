@@ -26,6 +26,10 @@ use serde_json::{json, Value};
 use crate::auth::{signing_message, HDR_CLIENT, HDR_SIGNATURE, HDR_TIMESTAMP};
 use crate::files::FILE_HEADER;
 
+/// The server's 401 text for a signature it has already accepted.
+const REPLAYED: &str = "replayed signature";
+const HDR_SESSION: &str = "mcp-session-id";
+const ACCEPT: (&str, &str) = ("accept", "application/json, text/event-stream");
 const DEFAULT_URL: &str = "http://127.0.0.1:8888";
 
 #[derive(Debug, Default, Deserialize)]
@@ -202,6 +206,77 @@ pub fn generate_key(path: &Path) -> anyhow::Result<[u8; 32]> {
     Ok(public)
 }
 
+/// Make a request differ from an identical one sent in the same second:
+/// Ed25519 is deterministic, so the server would refuse the second signature
+/// as a replay. Changes only what every server version ignores (keep in sync
+/// with clients/lib/auth.ts):
+///   * a JSON body gets random trailing whitespace (a query parameter would
+///     break qmd before 2.8, which compares the whole URL to its routes);
+///   * `/file?path=` takes the rest of the query as the path, so there the
+///     path's characters are percent-encoded, or not, at random.
+fn make_unique(method: &str, url: &mut reqwest::Url, body: &mut String) -> anyhow::Result<()> {
+    let random = |buf: &mut [u8]| getrandom::fill(buf).map_err(|e| anyhow!("random: {e}"));
+    if !matches!(method, "GET" | "HEAD") {
+        if body.is_empty() || body.starts_with(['{', '[']) {
+            let mut r = [0u8; 32];
+            random(&mut r)?;
+            body.extend(r.iter().map(|b| [' ', '\t', '\n', '\r'][*b as usize % 4]));
+        }
+    } else if url.path() == "/file" {
+        if let Some(path) = url.query().and_then(|q| q.strip_prefix("path=")) {
+            let mut r = vec![0u8; path.len()];
+            random(&mut r)?;
+            let varied = format!("path={}", vary_escapes(path, &r));
+            url.set_query(Some(&varied));
+        }
+    }
+    Ok(())
+}
+
+/// Another percent-encoding of the same text: an unreserved character may be
+/// escaped, and hex digits may be in either case, as `random` (one byte per
+/// byte of `s`) decides.
+fn vary_escapes(s: &str, random: &[u8]) -> String {
+    let b = s.as_bytes();
+    let hex = |byte: u8, r: u8| {
+        let digit = |n: u8, upper: bool| {
+            let c = char::from_digit(n as u32, 16).unwrap_or('0');
+            if upper {
+                c.to_ascii_uppercase()
+            } else {
+                c
+            }
+        };
+        [
+            '%',
+            digit(byte >> 4, r & 2 != 0),
+            digit(byte & 15, r & 4 != 0),
+        ]
+    };
+    let mut out = String::with_capacity(s.len() * 3);
+    let mut i = 0;
+    while i < b.len() {
+        let (c, r) = (b[i], random[i]);
+        let escaped = s
+            .get(i + 1..i + 3)
+            .filter(|h| c == b'%' && h.bytes().all(|d| d.is_ascii_hexdigit()))
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        if let Some(byte) = escaped {
+            out.extend(hex(byte, r));
+            i += 3;
+            continue;
+        }
+        let unreserved = c.is_ascii_alphanumeric() || b"-._~/".contains(&c);
+        if unreserved && r & 1 != 0 {
+            out.extend(hex(c, r));
+        } else {
+            out.push(c as char);
+        }
+        i += 1;
+    }
+    out
+}
+
 /// The three auth headers for one request.
 fn sign(
     key: &SigningKey,
@@ -233,6 +308,8 @@ pub struct Client {
     key: Option<SigningKey>,
     http: reqwest::Client,
     rt: tokio::runtime::Runtime,
+    /// Set once the MCP handshake is done: the session id, if any.
+    session: std::cell::OnceCell<Option<String>>,
 }
 
 impl Client {
@@ -246,6 +323,7 @@ impl Client {
             key,
             http: crate::tls::client_builder().build()?,
             rt,
+            session: Default::default(),
         })
     }
 
@@ -257,41 +335,52 @@ impl Client {
         body: &str,
         extra: &[(&str, &str)],
     ) -> anyhow::Result<(Reply, reqwest::header::HeaderMap)> {
-        let target = if target.starts_with('/') {
-            target.to_string()
-        } else {
-            format!("/{target}")
-        };
-        let url = format!("{}{target}", self.cfg.url);
+        // An unlucky repeat can still collide (a plain GET has nothing to
+        // vary). The server refused it unprocessed: sign it again, later.
+        let mut tries = 0;
+        loop {
+            let (reply, headers) = self.send(method, target, body, extra)?;
+            tries += 1;
+            if tries > 3 || (reply.status, reply.body.trim()) != (401, REPLAYED) {
+                return Ok((reply, headers));
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+    }
+
+    fn send(
+        &self,
+        method: &str,
+        target: &str,
+        body: &str,
+        extra: &[(&str, &str)],
+    ) -> anyhow::Result<(Reply, reqwest::header::HeaderMap)> {
+        let slash = if target.starts_with('/') { "" } else { "/" };
+        let mut url = reqwest::Url::parse(&format!("{}{slash}{target}", self.cfg.url))?;
+        let mut body = body.to_string();
         let method = method.to_uppercase();
-        let m = reqwest::Method::from_bytes(method.as_bytes())?;
-        let mut req = self.http.request(m, &url);
+        let mut auth = vec![];
         if let Some(key) = &self.key {
+            make_unique(&method, &mut url, &mut body)?;
             // Signed over the target as it goes on the wire (reqwest keeps
             // an already-encoded path and query as they are).
-            let parsed = reqwest::Url::parse(&url)?;
-            let wire = match parsed.query() {
-                Some(q) => format!("{}?{q}", parsed.path()),
-                None => parsed.path().to_string(),
+            let wire = match url.query() {
+                Some(q) => format!("{}?{q}", url.path()),
+                None => url.path().to_string(),
             };
             let ts = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)?
                 .as_secs() as i64;
-            for (k, v) in sign(
-                key,
-                &self.cfg.client_id,
-                ts,
-                &method,
-                &wire,
-                body.as_bytes(),
-            ) {
-                req = req.header(k, v);
-            }
+            let id = &self.cfg.client_id;
+            auth.extend(sign(key, id, ts, &method, &wire, body.as_bytes()));
+        }
+        let m = reqwest::Method::from_bytes(method.as_bytes())?;
+        let mut req = self.http.request(m, url);
+        for (k, v) in auth {
+            req = req.header(k, v);
         }
         if !body.is_empty() {
-            req = req
-                .header("content-type", "application/json")
-                .body(body.to_string());
+            req = req.header("content-type", "application/json").body(body);
         }
         for (k, v) in extra {
             req = req.header(*k, *v);
@@ -320,38 +409,59 @@ impl Client {
         Ok(v["results"].as_array().cloned().unwrap_or_default())
     }
 
-    /// Call one MCP tool; returns the tool result. The builtin engine is
-    /// stateless; the external one (qmd) hands out a session, used and closed.
+    /// Call one MCP tool; returns the tool result. The first call does the MCP
+    /// handshake, later ones reuse it.
     pub fn call_tool(&self, name: &str, args: Value) -> anyhow::Result<Value> {
-        let accept = ("accept", "application/json, text/event-stream");
-        let init = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
-            "protocolVersion": "2025-03-26", "capabilities": {},
-            "clientInfo": {"name": "mademind-cli", "version": env!("CARGO_PKG_VERSION")}}});
-        let (r, headers) = self.request("POST", "/mcp", &init.to_string(), &[accept])?;
-        if r.status != 200 {
-            bail!("{}", error_text(r.status, &r.body, &Value::Null));
+        if self.session.get().is_none() {
+            let _ = self.session.set(self.initialize()?);
         }
-        let sid = headers
-            .get("mcp-session-id")
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string);
-        let mut hdrs = vec![accept];
-        if let Some(sid) = &sid {
-            hdrs.push(("mcp-session-id", sid.as_str()));
-        }
-        let note = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
-        self.request("POST", "/mcp", &note.to_string(), &hdrs)?;
         let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": {"name": name, "arguments": args}});
-        let (r, _) = self.request("POST", "/mcp", &call.to_string(), &hdrs)?;
-        if let Some(sid) = &sid {
-            let _ = self.request("DELETE", "/mcp", "", &[("mcp-session-id", sid.as_str())]);
-        }
-        let msg = rpc_message(&r.body).ok_or_else(|| anyhow!("no MCP answer: {}", r.body))?;
+        let (r, _) = self.mcp("POST", &call.to_string())?;
+        let msg = rpc_message(&r.body)
+            .ok_or_else(|| anyhow!("{}", error_text(r.status, &r.body, &Value::Null)))?;
         if let Some(e) = msg.get("error") {
             bail!("{}", e["message"].as_str().unwrap_or("MCP error"));
         }
         Ok(msg["result"].clone())
+    }
+
+    /// MCP handshake; returns the session id if the server hands one out (qmd
+    /// does, the builtin engine is stateless).
+    fn initialize(&self) -> anyhow::Result<Option<String>> {
+        let init = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+            "protocolVersion": "2025-03-26", "capabilities": {},
+            "clientInfo": {"name": "mademind-cli", "version": env!("CARGO_PKG_VERSION")}}});
+        let (r, headers) = self.mcp("POST", &init.to_string())?;
+        if r.status != 200 {
+            bail!("{}", error_text(r.status, &r.body, &Value::Null));
+        }
+        let sid = headers
+            .get(HDR_SESSION)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let mut hdrs = vec![ACCEPT];
+        hdrs.extend(sid.as_deref().map(|s| (HDR_SESSION, s)));
+        let note = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+        self.request("POST", "/mcp", &note.to_string(), &hdrs)?;
+        Ok(sid)
+    }
+
+    fn mcp(&self, method: &str, body: &str) -> anyhow::Result<(Reply, reqwest::header::HeaderMap)> {
+        let mut hdrs = vec![ACCEPT];
+        if let Some(Some(sid)) = self.session.get() {
+            hdrs.push((HDR_SESSION, sid));
+        }
+        self.request(method, "/mcp", body, &hdrs)
+    }
+}
+
+/// Close the MCP session, if there is one.
+impl Drop for Client {
+    fn drop(&mut self) {
+        if let Some(Some(_)) = self.session.get() {
+            let _ = self.mcp("DELETE", "");
+        }
     }
 }
 
@@ -448,5 +558,133 @@ mod tests {
         assert_eq!(check("/query?x=2"), Err((401, "bad signature")));
         assert_eq!(check("/query?x=1"), Ok(()));
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn varied_escapes_decode_to_the_same_text() {
+        let path = "notes/a-b_%D0%BF+x%20100%z~.md";
+        for r in 0..=255u8 {
+            let random: Vec<u8> = (0..path.len()).map(|i| r.wrapping_mul(i as u8)).collect();
+            assert_eq!(
+                percent_decode(&vary_escapes(path, &random)),
+                percent_decode(path)
+            );
+        }
+        assert_eq!(vary_escapes("a/%d0", &[7; 5]), "%61%2F%D0");
+        assert_eq!(vary_escapes("a/%D0", &[0; 5]), "a/%d0");
+    }
+
+    /// A server that checks signatures like ours and counts what it gets.
+    struct TestServer {
+        url: String,
+        seen: std::sync::Arc<std::sync::Mutex<Vec<(String, Value)>>>,
+        _rt: tokio::runtime::Runtime,
+    }
+
+    fn test_server(session: Option<&'static str>) -> TestServer {
+        use axum::extract::Request;
+        use axum::response::IntoResponse;
+        let (_, vk, _) = crate::auth::tests::test_keypair("laptop");
+        let auth = std::sync::Arc::new(crate::auth::tests::auth_state_for(vk, "laptop", 300));
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(vec![]));
+        let log = seen.clone();
+        let app = axum::Router::new().fallback(move |req: Request| {
+            let (auth, log) = (auth.clone(), log.clone());
+            async move {
+                let (parts, body) = req.into_parts();
+                let body = axum::body::to_bytes(body, 1 << 20).await.unwrap();
+                let (method, url) = (parts.method.as_str(), parts.uri.to_string());
+                let now = crate::metrics::unix_now();
+                let checked = crate::auth::tests::check(
+                    &auth,
+                    "10.0.0.5",
+                    method,
+                    &url,
+                    &parts.headers,
+                    &body,
+                    now,
+                );
+                if let Err((code, msg)) = checked {
+                    let code = axum::http::StatusCode::from_u16(code).unwrap();
+                    return (code, msg).into_response();
+                }
+                let rpc: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+                log.lock()
+                    .unwrap()
+                    .push((format!("{method} {url}"), rpc.clone()));
+                let answer = json!({"id": rpc["id"], "result": {"content": []}, "results": []});
+                match session {
+                    Some(s) => ([(HDR_SESSION, s)], axum::Json(answer)).into_response(),
+                    None => axum::Json(answer).into_response(),
+                }
+            }
+        });
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let listener = rt
+            .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+            .unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        rt.spawn(async move { axum::serve(listener, app).await.unwrap() });
+        TestServer { url, seen, _rt: rt }
+    }
+
+    fn signing_client(url: &str) -> Client {
+        let mut c = Client::new(ClientConfig {
+            url: url.into(),
+            client_id: "laptop".into(),
+            key_file: "/nonexistent".into(),
+            local_roots: BTreeMap::new(),
+        })
+        .unwrap();
+        c.key = Some(crate::auth::tests::test_keypair("laptop").0);
+        c
+    }
+
+    #[test]
+    fn identical_requests_are_not_replays() {
+        let server = test_server(None);
+        let started = std::time::Instant::now();
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    let c = signing_client(&server.url);
+                    for _ in 0..5 {
+                        c.query(&json!({"searches": []})).unwrap();
+                        let path = "/file?path=notes/some/long-file name.md";
+                        assert_eq!(c.request("get", path, "", &[]).unwrap().0.status, 200);
+                    }
+                });
+            }
+        });
+        assert!(started.elapsed().as_millis() < 900, "nothing had to wait");
+        assert_eq!(server.seen.lock().unwrap().len(), 40);
+        // nothing to vary: refused as a replay, then signed again
+        let c = signing_client(&server.url);
+        for _ in 0..2 {
+            assert_eq!(c.request("GET", "/health", "", &[]).unwrap().0.status, 200);
+        }
+    }
+
+    #[test]
+    fn one_handshake_for_many_tool_calls() {
+        for session in [None, Some("s-1")] {
+            let server = test_server(session);
+            let c = signing_client(&server.url);
+            for _ in 0..5 {
+                c.call_tool("get", json!({"file": "a.md"})).unwrap();
+            }
+            drop(c);
+            let seen = server.seen.lock().unwrap();
+            let count = |m: &str| seen.iter().filter(|(_, b)| b["method"] == m).count();
+            assert_eq!(count("initialize"), 1);
+            assert_eq!(count("notifications/initialized"), 1);
+            assert_eq!(count("tools/call"), 5);
+            let closed = seen.iter().filter(|(r, _)| r == "DELETE /mcp").count();
+            assert_eq!(closed, usize::from(session.is_some()));
+        }
     }
 }

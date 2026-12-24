@@ -15,7 +15,8 @@
 // runtime's node:crypto (bun or node), then the system `openssl` CLI
 // (OpenSSL >= 3.0 for `pkeyutl -rawin`; macOS's LibreSSL lacks it). Force one
 // with MADEMIND_AUTH_BACKEND=node|openssl. Ed25519 is deterministic, so both
-// produce byte-identical signatures.
+// produce byte-identical signatures — and the server refuses a signature it
+// has already accepted, so signedFetch() makes every request unique first.
 
 import { execFileSync } from "node:child_process";
 import * as crypto from "node:crypto";
@@ -151,4 +152,53 @@ export function authHeaders(method: string, url: string, body: string | Uint8Arr
     "x-mademind-timestamp": ts,
     "x-mademind-signature": sig.toString("base64"),
   };
+}
+
+/** Another percent-encoding of the same text: unreserved characters escaped or not, hex digits in either case. */
+function varyEscapes(s: string): string {
+  const hex = (byte: string, r: number) =>
+    "%" + (r & 2 ? byte[0].toUpperCase() : byte[0].toLowerCase()) + (r & 4 ? byte[1].toUpperCase() : byte[1].toLowerCase());
+  const random = crypto.randomBytes(s.length);
+  return s.replace(/%([0-9a-f]{2})|[a-z0-9\-._~/]/gi, (c, escaped, at) => {
+    if (escaped) return hex(escaped, random[at]);
+    return random[at] & 1 ? hex(c.charCodeAt(0).toString(16), random[at]) : c;
+  });
+}
+
+/**
+ * Make a request differ from an identical one sent in the same second, by
+ * something every server version ignores (keep in sync with src/client.rs
+ * make_unique): a JSON body gets random trailing whitespace (a query parameter
+ * would break qmd before 2.8, which compares the whole URL to its routes);
+ * `/file?path=` takes the rest of the query as the path, so there the path is
+ * percent-encoded differently.
+ */
+function makeUnique(method: string, url: string, body: string): [url: string, body: string] {
+  if (method !== "GET" && method !== "HEAD") {
+    if (!/^([{[]|$)/.test(body)) return [url, body];
+    return [url, body + Array.from(crypto.randomBytes(32), (b) => " \t\n\r"[b % 4]).join("")];
+  }
+  const u = new URL(url);
+  if (u.pathname !== "/file" || !u.search.startsWith("?path=")) return [url, body];
+  return [`${u.origin}/file?path=${varyEscapes(u.search.slice(6))}`, body];
+}
+
+/** fetch() with the auth headers added; plain fetch() when no key is configured. */
+export async function signedFetch(
+  url: string,
+  init: { method?: string; headers?: Record<string, string>; body?: string } = {},
+): Promise<Response> {
+  const method = (init.method ?? "GET").toUpperCase();
+  for (let attempt = 1; ; attempt++) {
+    let body = init.body ?? "";
+    let target = url;
+    if (loadSeed()) [target, body] = makeUnique(method, url, body);
+    const headers = { ...init.headers, ...authHeaders(method, target, body) };
+    const res = await fetch(target, { method, headers, body: body || undefined });
+    // An unlucky repeat can still collide (a plain GET has nothing to vary).
+    // The server refused it unprocessed: sign it again, later.
+    if (res.status !== 401 || attempt > 3) return res;
+    if ((await res.clone().text()).trim() !== "replayed signature") return res;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
 }

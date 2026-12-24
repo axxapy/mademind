@@ -40,7 +40,7 @@ pub enum AuthError {
     Replay,
 }
 
-type SeenCache = HashMap<String, i64>; // signature -> expiry (unix secs)
+type SeenCache = HashMap<String, i64>; // signature -> last second its timestamp is accepted
 
 #[derive(Debug)]
 pub struct AuthState {
@@ -104,10 +104,10 @@ impl Claim<'_> {
         // while it is still inside the accepted timestamp window.
         let mut seen = self.auth.seen.lock().unwrap();
         if seen.len() > 4096 {
-            seen.retain(|_, exp| *exp > now);
+            seen.retain(|_, last_valid| *last_valid >= now);
         }
-        let expiry = self.ts + self.auth.tolerance;
-        if seen.insert(self.sig.to_string(), expiry).is_some() {
+        let last_valid = self.ts + self.auth.tolerance;
+        if seen.insert(self.sig.to_string(), last_valid).is_some() {
             return Err(AuthError::Replay);
         }
         Ok(())
@@ -487,6 +487,29 @@ pub(crate) mod tests {
             .is_ok());
         assert_eq!(
             a.verify(&c, &t, &s, "POST", "/query", b"{}", 1_000_100),
+            Err(AuthError::Replay)
+        );
+    }
+
+    /// A full cache drops only signatures whose timestamp is refused anyway.
+    #[test]
+    fn pruning_keeps_signatures_that_are_still_accepted() {
+        let (sk, vk, _) = test_keypair("laptop");
+        let a = auth_state_for(vk, "laptop", 300);
+        let (c, t, s) = signed_headers(&sk, "laptop", 1_000_000, "POST", "/query", b"{}");
+        let last = 1_000_300;
+        assert_eq!(a.verify(&c, &t, &s, "POST", "/query", b"{}", last), Ok(()));
+        for i in 0..5000 {
+            a.seen.lock().unwrap().insert(format!("old-{i}"), last - 1);
+        }
+        let (c2, t2, s2) = signed_headers(&sk, "laptop", last, "POST", "/query", b"{}");
+        assert_eq!(
+            a.verify(&c2, &t2, &s2, "POST", "/query", b"{}", last),
+            Ok(())
+        );
+        assert_eq!(a.seen.lock().unwrap().len(), 2, "pruned");
+        assert_eq!(
+            a.verify(&c, &t, &s, "POST", "/query", b"{}", last),
             Err(AuthError::Replay)
         );
     }

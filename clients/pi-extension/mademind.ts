@@ -25,7 +25,7 @@
  */
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { createHash, createPrivateKey, sign } from "node:crypto";
+import { createHash, createPrivateKey, randomBytes, sign } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
@@ -97,6 +97,29 @@ function authHeaders(method: string, url: string, body = ""): Record<string, str
   };
 }
 
+/**
+ * fetch() with the auth headers. The server refuses a signature it has already
+ * accepted, and Ed25519 is deterministic, so identical requests in one second
+ * must differ: random whitespace after a JSON body, random percent-encoding of
+ * a /file path (see makeUnique in ../lib/auth.ts).
+ */
+function signedFetch(url: string, jsonBody?: string): Promise<Response> {
+  if (jsonBody !== undefined) {
+    const body = jsonBody + Array.from(randomBytes(32), (b) => " \t\n\r"[b % 4]).join("");
+    const headers = { "content-type": "application/json", ...authHeaders("POST", url, body) };
+    return fetch(url, { method: "POST", headers, body });
+  }
+  const at = url.indexOf("?path=") + 6;
+  const random = randomBytes(url.length);
+  const path = url.slice(at).replace(/%([0-9a-f]{2})|[a-z0-9\-._~]/gi, (c, escaped, i) => {
+    const hex: string = escaped ?? c.charCodeAt(0).toString(16);
+    if (!escaped && random[i] & 1) return c;
+    return `%${random[i] & 2 ? hex.toUpperCase() : hex.toLowerCase()}`;
+  });
+  const target = url.slice(0, at) + path;
+  return fetch(target, { headers: authHeaders("GET", target) });
+}
+
 // Hit paths are knowledge-base paths (<collection>/<file>), not local files;
 // spell out how to read each one so agents don't reach for a file tool.
 const READ_HINT =
@@ -146,11 +169,7 @@ export default function (pi: ExtensionAPI) {
         rerank: params.rerank ?? false,
         ...(params.collections ? { collections: params.collections } : {}),
       });
-      const res = await fetch(url, {
-        method: "POST",
-        headers: { "content-type": "application/json", ...authHeaders("POST", url, body) },
-        body,
-      });
+      const res = await signedFetch(url, body);
       if (!res.ok) return text(`mademind error ${res.status}: ${await res.text()}`);
       const results = (await res.json()).results ?? [];
       if (!results.length) return text("No results.");
@@ -171,7 +190,7 @@ export default function (pi: ExtensionAPI) {
     }),
     async execute(_id, params) {
       const url = `${BASE}/file?path=${encodeURIComponent(params.path)}`;
-      const res = await fetch(url, { headers: authHeaders("GET", url) });
+      const res = await signedFetch(url);
       if (res.status === 404) return text(`not found: ${params.path}`);
       if (res.status === 403) return text(`forbidden (not in any collection): ${params.path}`);
       if (!res.ok) return text(`mademind /file error ${res.status}: ${await res.text()}`);

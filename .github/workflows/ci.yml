@@ -53,5 +53,6 @@ jobs:
           for f in clients/mademind-auth.ts clients/mcp-stdio-proxy.ts; do
             bun build --target=bun "$f" --outfile /dev/null
           done
+      - run: bun test clients
       - name: shellcheck
         run: shellcheck scripts/*.sh
