@@ -32,8 +32,8 @@ use llama_cpp_2::context::params::{LlamaContextParams, LlamaPoolingType};
 use llama_cpp_2::llama_batch::LlamaBatch;
 use llama_cpp_2::model::LlamaModel;
 
-use crate::llm::backend;
 use crate::llm::error::{Error, Result};
+use crate::llm::{backend, config};
 
 // =============================================================================
 // Job + reply types
@@ -196,7 +196,7 @@ fn run_embed_worker(
 /// `store_ops::embed::generate_embeddings`).
 fn make_pool_ctx_params(n_ctx: usize, pooling: LlamaPoolingType) -> LlamaContextParams {
     let n_ctx_u32 = n_ctx.max(1) as u32;
-    LlamaContextParams::default()
+    config::with_threads(LlamaContextParams::default())
         .with_n_ctx(Some(non_zero_ctx(n_ctx)))
         .with_n_batch(n_ctx_u32)
         .with_n_ubatch(n_ctx_u32)

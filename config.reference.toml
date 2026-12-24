@@ -40,8 +40,9 @@ context = ""
 cache_dir = ""
 # builtin: SQLite index. Empty = <cache_dir>/index.sqlite.
 db = ""
-# builtin: llama.cpp CPU threads. 0 = llama.cpp's default (every core,
-# slower on many-core boxes).
+# builtin: CPU threads per llama.cpp context. 0 = llama.cpp's default (4).
+# Every parallel worker has its own context, so embedding uses up to
+# workers x threads cores (workers: MADEMIND_EMBED_PARALLELISM, default 2).
 threads = 4
 
 [engine.models]

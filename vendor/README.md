@@ -19,6 +19,7 @@ The first commit that adds these directories holds the published sources unmodif
 
 - `Cargo.toml`: no upstream workspace; every direct dependency at its latest version. `llama-cpp-2`/`-sys-2` 0.1.161, pinned, without their `common` feature (unused; it builds cpp-httplib against the system's OpenSSL, which fails with OpenSSL 4).
 - `llm/llama_cpp.rs`, `llm/worker.rs`: the tokenizer API of `llama-cpp-2` 0.1.147+ (`model.vocab()`), and the vocabulary size that `LlamaSampler::penalties` now takes. Text with NUL bytes is tokenized instead of rejected.
+- `RQMD_THREADS` (`env_keys.rs`, `llm/config.rs`): CPU threads per llama.cpp context, applied to the embed, rerank and generate contexts. 0 or unset = llama.cpp's default (4). Upstream always uses the default.
 - `llm/pull.rs`: `hf-hub` 1.0. Cached models are resolved from the same directory layout as before, without a request; downloads report progress on stderr as plain lines; `HF_ENDPOINT` and `HF_TOKEN` work.
 - `store/ast.rs`: `QueryMatch::captures()` (tree-sitter 0.27).
 

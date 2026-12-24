@@ -7,6 +7,8 @@
 
 use std::path::PathBuf;
 
+use llama_cpp_2::context::params::LlamaContextParams;
+
 use crate::env_keys;
 use crate::llm::error::{Error, Result};
 use crate::llm::types::ModelResolutionConfig;
@@ -264,6 +266,29 @@ pub fn default_model_cache_dir() -> Option<PathBuf> {
 }
 
 // =============================================================================
+// CPU threads
+// =============================================================================
+
+/// ggml aborts above this (`GGML_MAX_N_THREADS`).
+const MAX_THREADS: i32 = 512;
+
+/// Apply `RQMD_THREADS`: CPU threads for each llama.cpp context, for single
+/// tokens and batches alike. Unset, `0` or invalid keeps llama.cpp's default
+/// (4). Every pool worker has its own context, so an embed run uses up to
+/// parallelism × threads cores.
+pub fn with_threads(params: LlamaContextParams) -> LlamaContextParams {
+    apply_threads(params, resolve_numeric_env(None, env_keys::THREADS, 0))
+}
+
+fn apply_threads(params: LlamaContextParams, threads: i32) -> LlamaContextParams {
+    if threads <= 0 {
+        return params;
+    }
+    let threads = threads.min(MAX_THREADS);
+    params.with_n_threads(threads).with_n_threads_batch(threads)
+}
+
+// =============================================================================
 // Context size resolution
 // =============================================================================
 
@@ -342,6 +367,22 @@ mod tests {
     use super::*;
     use crate::llm::types::ModelResolutionConfig;
     use serial_test::serial;
+
+    #[test]
+    fn threads_apply_to_single_and_batch_decode() {
+        let p = apply_threads(LlamaContextParams::default(), 3);
+        assert_eq!((p.n_threads(), p.n_threads_batch()), (3, 3));
+        let p = apply_threads(LlamaContextParams::default(), 100_000);
+        assert_eq!((p.n_threads(), p.n_threads_batch()), (512, 512));
+    }
+
+    #[test]
+    fn zero_threads_keeps_the_llama_cpp_default() {
+        let d = LlamaContextParams::default();
+        let p = apply_threads(LlamaContextParams::default(), 0);
+        assert_eq!(p.n_threads(), d.n_threads());
+        assert_eq!(p.n_threads_batch(), d.n_threads_batch());
+    }
 
     /// Model-resolution env vars consulted by `resolve_with_env`. Snapshotted
     /// and restored wholesale so env-mutating tests (all `#[serial]`) cannot

@@ -24,6 +24,9 @@ pub const DOCTOR_DEVICE_PROBE: &str = "RQMD_DOCTOR_DEVICE_PROBE";
 pub const EMBED_PARALLELISM: &str = "RQMD_EMBED_PARALLELISM";
 pub const RERANK_PARALLELISM: &str = "RQMD_RERANK_PARALLELISM";
 
+// CPU threads per llama.cpp context (not part of upstream rqmd).
+pub const THREADS: &str = "RQMD_THREADS";
+
 // Context sizes.
 pub const EMBED_CONTEXT_SIZE: &str = "RQMD_EMBED_CONTEXT_SIZE";
 pub const RERANK_CONTEXT_SIZE: &str = "RQMD_RERANK_CONTEXT_SIZE";

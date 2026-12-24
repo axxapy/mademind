@@ -1063,7 +1063,7 @@ fn run_chat_decode(
     // encoder-decoder generate path is added it inherits a safe ceiling),
     // and uniform shape across all 4 context init sites in this crate.
     let n_ctx_u32 = n_ctx.max(1) as u32;
-    let ctx_params = LlamaContextParams::default()
+    let ctx_params = config::with_threads(LlamaContextParams::default())
         .with_n_ctx(Some(NonZeroU32::new(n_ctx_u32).expect("non-zero")))
         .with_n_batch(n_ctx_u32)
         .with_n_ubatch(n_ctx_u32);

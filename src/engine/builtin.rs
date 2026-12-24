@@ -85,9 +85,8 @@ pub fn export_env(cfg: &mut EngineConfig) {
     // RQMD_CACHE_DIR for them); point that into the cache dir too, so the
     // index and models live together (and in the Docker volume).
     std::env::set_var("XDG_CACHE_HOME", &cache);
-    if cfg.threads > 0 {
-        std::env::set_var("GGML_N_THREADS", cfg.threads.to_string());
-    }
+    // 0 = llama.cpp's default; rqmd reads it the same way.
+    std::env::set_var("RQMD_THREADS", cfg.threads.to_string());
     for name in RQMD_PASSTHROUGH {
         if let Some(v) = std::env::var_os(format!("MADEMIND_{name}")) {
             std::env::set_var(format!("RQMD_{name}"), v);

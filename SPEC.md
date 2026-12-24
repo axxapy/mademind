@@ -107,13 +107,15 @@ One TOML file: `$MADEMIND_CONFIG`, default `/config/config.toml`. Every key has 
 
 `cache_dir` defaults to `$XDG_CACHE_HOME/mademind`, else `~/.cache/mademind`; `db` to `<cache_dir>/index.sqlite`. Downloaded models go to `<cache_dir>/qmd/models/`.
 
+`threads` is the number of CPU threads per llama.cpp context; 0 keeps llama.cpp's own default, which is 4 (not every core). Each parallel worker has its own context, so total CPU use is workers × threads: embedding with the defaults (`MADEMIND_EMBED_PARALLELISM` 2, `threads` 4) takes up to 8 cores.
+
 ### 5.2 Environment overrides
 
 Win over the file: `MADEMIND_ENGINE`, `MADEMIND_CACHE_DIR`, `MADEMIND_DB`, `MADEMIND_THREADS`, `MADEMIND_QMD_BIN`, `MADEMIND_UPSTREAM`, `PORT`, `MADEMIND_RESCAN_INTERVAL_MIN`, `MADEMIND_EMBED_INTERVAL_MIN`, `MADEMIND_EMBED_BOOT_DELAY_SEC`, `MADEMIND_AUTH_TOLERANCE_SEC`.
 
 ### 5.3 Builtin engine environment
 
-At startup mademind sets `RQMD_CACHE_DIR` and `XDG_CACHE_HOME` = `cache_dir` (rqmd reads the latter for its model directory) and `GGML_N_THREADS` = `threads` (if > 0), and copies `MADEMIND_<name>` to `RQMD_<name>` for: `EMBED_MODEL`, `GENERATE_MODEL`, `RERANK_MODEL`, `FORCE_CPU`, `LLAMA_GPU`, `EMBED_PARALLELISM`, `RERANK_PARALLELISM`, `EMBED_CONTEXT_SIZE`, `RERANK_CONTEXT_SIZE`, `EXPAND_CONTEXT_SIZE`, `EXPAND_USER_MESSAGE_PREFIX`, `EXPAND_SYSTEM_MESSAGE`, `EXPAND_FALLBACK_HYDE_TEMPLATE`, `EXPAND_TEMP`, `EXPAND_TOP_K`, `EXPAND_TOP_P`.
+At startup mademind sets `RQMD_CACHE_DIR` and `XDG_CACHE_HOME` = `cache_dir` (rqmd reads the latter for its model directory) and `RQMD_THREADS` = `threads`, and copies `MADEMIND_<name>` to `RQMD_<name>` for: `EMBED_MODEL`, `GENERATE_MODEL`, `RERANK_MODEL`, `FORCE_CPU`, `LLAMA_GPU`, `EMBED_PARALLELISM`, `RERANK_PARALLELISM`, `EMBED_CONTEXT_SIZE`, `RERANK_CONTEXT_SIZE`, `EXPAND_CONTEXT_SIZE`, `EXPAND_USER_MESSAGE_PREFIX`, `EXPAND_SYSTEM_MESSAGE`, `EXPAND_FALLBACK_HYDE_TEMPLATE`, `EXPAND_TEMP`, `EXPAND_TOP_K`, `EXPAND_TOP_P`.
 
 ## 6. Authentication
 

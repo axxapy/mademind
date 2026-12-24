@@ -56,8 +56,9 @@ pub struct EngineConfig {
     pub cache_dir: String,
     /// builtin: SQLite index path. Empty = <cache_dir>/index.sqlite.
     pub db: String,
-    /// builtin: llama.cpp CPU threads. Its default uses every core, which
-    /// oversubscribes many-core boxes; 0 = llama.cpp's default.
+    /// builtin: CPU threads per llama.cpp context; 0 = llama.cpp's default
+    /// (4). Every parallel worker has its own context, so an embed run uses
+    /// up to workers x threads cores.
     pub threads: u32,
     /// Model overrides; empty = the engine's defaults.
     pub models: ModelsConfig,
