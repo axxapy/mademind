@@ -660,6 +660,7 @@ pub fn search_vec_with_embedding(
         a.distance
             .partial_cmp(&b.distance)
             .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.row.filepath.cmp(&b.row.filepath))
     });
     ordered.truncate(limit);
 

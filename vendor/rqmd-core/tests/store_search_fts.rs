@@ -462,3 +462,23 @@ fn search_fts_finds_a_small_collection_behind_better_hits_elsewhere() {
     assert_eq!(find(None)[0].doc.collection_name, "big");
     assert!(find(Some(&[])).is_empty());
 }
+
+/// The order of indexing is the order of the directory on disk, which differs
+/// between machines.
+#[test]
+fn search_fts_orders_equal_scores_by_path() {
+    let tmp = NamedTempFile::new().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    for path in ["c.md", "a.md", "d.md", "b.md"] {
+        insert(&store, "docs", path, "Fox", "the quick fox");
+    }
+    let paths = |limit| -> Vec<String> {
+        let hits = search(&store, "fox", limit);
+        hits.into_iter().map(|h| h.doc.display_path).collect()
+    };
+    assert_eq!(
+        paths(10),
+        ["docs/a.md", "docs/b.md", "docs/c.md", "docs/d.md"]
+    );
+    assert_eq!(paths(1), ["docs/a.md"]);
+}

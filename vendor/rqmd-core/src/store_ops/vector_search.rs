@@ -125,7 +125,12 @@ pub async fn vector_search_query(
     }
 
     let mut out: Vec<VectorSearchResult> = accum.into_values().collect();
-    out.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(Ordering::Equal));
+    out.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(Ordering::Equal)
+            .then_with(|| a.file.cmp(&b.file))
+    });
     Ok(out
         .into_iter()
         .filter(|r| r.score >= min_score)

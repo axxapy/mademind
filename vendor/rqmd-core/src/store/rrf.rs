@@ -120,6 +120,7 @@ pub fn reciprocal_rank_fusion(
         b.rrf
             .partial_cmp(&a.rrf)
             .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.result.file.cmp(&b.result.file))
     });
     out.into_iter()
         .map(|e| RankedResult {
@@ -206,6 +207,15 @@ mod tests {
             body: String::new(),
             score,
         }
+    }
+
+    #[test]
+    fn rrf_orders_equal_scores_by_file() {
+        // Rank 2 in one list each: the same score.
+        let lists = ["d", "b", "c", "a"].map(|f| vec![ranked("top", 0.0), ranked(f, 0.0)]);
+        let fused = reciprocal_rank_fusion(&lists, &[1.0; 4], None);
+        let files: Vec<&str> = fused.iter().map(|r| r.file.as_str()).collect();
+        assert_eq!(files, ["top", "a", "b", "c", "d"]);
     }
 
     #[test]

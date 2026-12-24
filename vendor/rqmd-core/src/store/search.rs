@@ -252,7 +252,7 @@ pub fn validate_semantic_query(query: &str) -> Result<()> {
 
 /// Run a BM25 lexical search via FTS5. Returns hits ordered by relevance
 /// (higher score = better). Only documents in `collections` compete for the
-/// `limit` places. (BM25's word statistics still cover the whole index.)
+/// `limit` places; equal scores rank by path, not by the order of indexing. (BM25's word statistics still cover the whole index.)
 pub fn search_fts(
     conn: &Connection,
     query: &str,
@@ -272,7 +272,7 @@ pub fn search_fts(
                FROM documents_fts
                CROSS JOIN documents d ON d.id = documents_fts.rowid
                WHERE documents_fts MATCH ?2 AND d.active = 1 AND {IN_SET}
-               ORDER BY bm25_score ASC
+               ORDER BY bm25_score ASC, d.collection, d.path
                LIMIT ?3
            )
            SELECT
@@ -285,7 +285,7 @@ pub fn search_fts(
            FROM fts_matches fm
            JOIN documents d ON d.id = fm.id
            JOIN content ON content.hash = d.hash
-           ORDER BY fm.bm25_score ASC"#,
+           ORDER BY fm.bm25_score ASC, d.collection, d.path"#,
     );
     let bind = params![set_param(collections), fts_query, limit as i64];
 
