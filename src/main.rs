@@ -64,7 +64,11 @@ fn main() {
 
 /// `-c/--config <file>`, else $MADEMIND_CONFIG, else /config/config.toml.
 fn server_config_path(rest: &[String]) -> PathBuf {
-    let args = cli::Args::parse(rest).unwrap_or_else(|e| die(e));
+    let args = cli::Args::parse_server(rest).unwrap_or_else(|e| die(e));
+    if args.help() {
+        cli::help();
+        std::process::exit(0);
+    }
     if let Some(unexpected) = args.pos.first() {
         die(format!(
             "unexpected argument {unexpected:?} (usage: mademind serve [-c config.toml])"

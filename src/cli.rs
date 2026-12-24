@@ -10,13 +10,34 @@
 //! collections, indexing and embedding through its config.toml.
 
 use std::collections::BTreeMap;
-use std::io::IsTerminal;
+use std::io::{ErrorKind, IsTerminal, Write};
 use std::path::PathBuf;
 
 use anyhow::{anyhow, bail};
 use serde_json::{json, Value};
 
 use crate::client::{self, Client, ClientConfig};
+
+/// Write to stdout. The reader may have seen enough (`| head`): then stop
+/// quietly, where std's print! would panic.
+fn emit(text: std::fmt::Arguments) {
+    if let Err(e) = std::io::stdout().write_fmt(text) {
+        if e.kind() != ErrorKind::BrokenPipe {
+            eprintln!("mademind: stdout: {e}");
+            std::process::exit(1);
+        }
+        std::process::exit(0);
+    }
+}
+
+// Shadow std's, so that everything printed below goes through emit().
+macro_rules! print {
+    ($($arg:tt)*) => { emit(format_args!($($arg)*)) };
+}
+macro_rules! println {
+    () => { emit(format_args!("\n")) };
+    ($($arg:tt)*) => { emit(format_args!("{}\n", format_args!($($arg)*))) };
+}
 
 const HELP: &str = "mademind - your notes, searchable by your AI agents
 
@@ -57,7 +78,10 @@ Access:
                                     the line to add to the server's [auth] clients
   mademind request METHOD PATH [BODY]  Raw (signed) request, prints the body
 
-  mademind --version | help
+  mademind --version | help         (also -h, --help after any command)
+
+A query or argument that starts with `-` goes after `--`:
+  mademind search -- -redis cache
 
 Client settings: ~/.config/mademind/client.json {url, client_id, key_file,
 local_roots}, or MADEMIND_URL, MADEMIND_CLIENT_ID, MADEMIND_SIGN_KEY_FILE,
@@ -81,20 +105,36 @@ const SERVER_MANAGED: &[&str] = &[
     "skills",
 ];
 
-/// Options that take a value (everything else starting with `-` is a flag).
+/// Client options that take a value.
 const VALUE_OPTS: &[&str] = &[
     "n",
     "min-score",
     "format",
     "c",
     "collection",
-    "config",
     "intent",
     "l",
     "from",
     "max-bytes",
     "C",
     "candidate-limit",
+];
+
+/// Client options that don't.
+const FLAGS: &[&str] = &[
+    "h",
+    "help",
+    "all",
+    "no-rerank",
+    "full",
+    "line-numbers",
+    "no-line-numbers",
+    "full-path",
+    "json",
+    "files",
+    "csv",
+    "md",
+    "xml",
 ];
 
 #[derive(Default, Debug)]
@@ -105,7 +145,17 @@ pub struct Args {
 }
 
 impl Args {
+    /// Arguments of a client command.
     pub fn parse(raw: &[String]) -> anyhow::Result<Args> {
+        Self::parse_with(raw, VALUE_OPTS, FLAGS)
+    }
+
+    /// Arguments of `serve` and `healthcheck`.
+    pub fn parse_server(raw: &[String]) -> anyhow::Result<Args> {
+        Self::parse_with(raw, &["c", "config"], &["h", "help"])
+    }
+
+    fn parse_with(raw: &[String], values: &[&str], flags: &[&str]) -> anyhow::Result<Args> {
         let mut a = Args::default();
         let mut it = raw.iter();
         let mut only_pos = false;
@@ -123,7 +173,7 @@ impl Args {
                 Some((n, v)) => (n, Some(v.to_string())),
                 None => (name, None),
             };
-            if VALUE_OPTS.contains(&name) {
+            if values.contains(&name) {
                 let v = match inline {
                     Some(v) => v,
                     None => it
@@ -132,6 +182,10 @@ impl Args {
                         .clone(),
                 };
                 a.opts.entry(canonical(name).into()).or_default().push(v);
+            } else if !flags.contains(&name) {
+                bail!("unknown option {arg} (see mademind --help; text that starts with - goes after --)");
+            } else if inline.is_some() {
+                bail!("--{name} takes no value");
             } else {
                 a.flags.push(name.to_string());
             }
@@ -152,6 +206,10 @@ impl Args {
 
     pub fn flag(&self, name: &str) -> bool {
         self.flags.iter().any(|f| f == name)
+    }
+
+    pub fn help(&self) -> bool {
+        self.flag("h") || self.flag("help")
     }
 
     fn num<T: std::str::FromStr>(&self, name: &str) -> anyhow::Result<Option<T>> {
@@ -175,6 +233,11 @@ fn canonical(name: &str) -> &str {
 
 /// Client commands; returns the exit code. `cmd` is the first argument.
 pub fn run(cmd: &str, rest: &[String]) -> anyhow::Result<i32> {
+    // qmd's own options may be unknown here, so look for help before parsing.
+    if SERVER_MANAGED.contains(&cmd) && rest.iter().any(|a| a == "-h" || a == "--help") {
+        help();
+        return Ok(0);
+    }
     if SERVER_MANAGED.contains(&cmd) {
         bail!(
             "`{cmd}` is qmd's local index management; mademind's server does that itself \
@@ -183,10 +246,14 @@ pub fn run(cmd: &str, rest: &[String]) -> anyhow::Result<i32> {
         );
     }
     let args = Args::parse(rest)?;
+    if args.help() {
+        help();
+        return Ok(0);
+    }
     match cmd {
         "genkey" => return genkey(&args),
         "help" | "-h" | "--help" => {
-            print!("{HELP}");
+            help();
             return Ok(0);
         }
         _ => {}
@@ -424,6 +491,23 @@ fn strip_line_numbers(s: &str) -> String {
         .join("\n")
 }
 
+/// Text or attribute value in XML; characters XML 1.0 can't hold are dropped.
+fn xml(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\t' | '\n' | '\r' => out.push(c),
+            '\0'..='\x1f' | '\u{fffe}' | '\u{ffff}' => {}
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 fn print_hits(hits: &[Hit], fmt: Format, query: &str) {
     if hits.is_empty() {
         match fmt {
@@ -495,19 +579,18 @@ fn print_hits(hits: &[Hit], fmt: Format, query: &str) {
             }
         }
         Format::Xml => {
-            let a = |s: &str| s.replace('&', "&amp;").replace('"', "&quot;");
             for h in hits {
                 let ctx = h
                     .context
                     .as_ref()
-                    .map(|c| format!(" context=\"{}\"", a(c)))
+                    .map(|c| format!(" context=\"{}\"", xml(c)))
                     .unwrap_or_default();
                 println!(
                     "<file docid=\"{}\" name=\"{}\" title=\"{}\"{ctx}>\n{}\n</file>\n",
-                    h.docid,
-                    a(&h.file),
-                    a(&h.title),
-                    h.text
+                    xml(&h.docid),
+                    xml(&h.file),
+                    xml(&h.title),
+                    xml(&h.text)
                 );
             }
         }
@@ -777,6 +860,54 @@ mod tests {
         assert!(Args::parse(&s(&["-n"])).is_err());
         let a = Args::parse(&s(&["--", "-not-a-flag"])).unwrap();
         assert_eq!(a.pos, s(&["-not-a-flag"]));
+    }
+
+    #[test]
+    fn unknown_options_are_errors() {
+        for bad in [
+            &["--colection", "notes", "auth"][..],
+            &["auth", "-redis"],
+            &["-x"],
+            &["--config", "x"],
+            &["--json=1"],
+        ] {
+            assert!(Args::parse(&s(bad)).is_err(), "{bad:?}");
+        }
+        let e = Args::parse(&s(&["-redis"])).unwrap_err().to_string();
+        assert!(e.contains("-redis") && e.contains("--"), "{e}");
+        assert!(Args::parse_server(&s(&["-n", "3"])).is_err());
+        let a = Args::parse_server(&s(&["--config", "x.toml"])).unwrap();
+        assert_eq!(a.opt("config"), Some("x.toml"));
+    }
+
+    /// Every option the help text names is accepted.
+    #[test]
+    fn documented_options_parse() {
+        let client = HELP.split("Search options:").nth(1).unwrap();
+        let client = client.split("Access:").next().unwrap();
+        let options: std::collections::BTreeSet<&str> = client
+            .split(|c: char| c.is_whitespace() || "(),/".contains(c))
+            .filter(|w| w.starts_with('-') && w.len() > 1)
+            .collect();
+        assert!(options.len() >= 19, "{options:?}");
+        for o in options {
+            let a = Args::parse(&s(&[o, "7"])).unwrap_or_else(|e| panic!("{o}: {e}"));
+            let name = canonical(o.trim_start_matches('-'));
+            assert!(a.flag(name) || a.opt(name) == Some("7"), "{o}");
+        }
+        for f in ["-h", "--help", "--csv", "--md", "--xml"] {
+            assert!(Args::parse(&s(&["x", f])).is_ok(), "{f}");
+        }
+        assert!(Args::parse(&s(&["x", "--help"])).unwrap().help());
+        assert!(!Args::parse(&s(&["--", "--help"])).unwrap().help());
+    }
+
+    #[test]
+    fn xml_is_escaped() {
+        assert_eq!(
+            xml("a < b && \"c\" > \u{1b}[1md\n"),
+            "a &lt; b &amp;&amp; &quot;c&quot; &gt; [1md\n"
+        );
     }
 
     #[test]

@@ -130,7 +130,15 @@ impl ClientConfig {
             Some(h) => h,
             None => match std::fs::read_to_string(&self.key_file) {
                 Ok(h) => h,
-                Err(_) => return Ok(None),
+                Err(e) => {
+                    if e.kind() != std::io::ErrorKind::NotFound {
+                        eprintln!(
+                            "mademind: cannot read the signing key {}: {e}; sending unsigned requests",
+                            self.key_file.display()
+                        );
+                    }
+                    return Ok(None);
+                }
             },
         };
         let hex: String = hex.split_whitespace().collect::<String>().to_lowercase();
