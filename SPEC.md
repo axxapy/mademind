@@ -179,7 +179,7 @@ A request let in without a signature (its rule has `required = false`, or auth i
 | `mademind_mcp_ready`                             | gauge   | (external)          |
 | `mademind_mcp_spawns_total`                      | counter | (external)          |
 
-`path` labels longer than 64 characters or with unusual characters become `<other>`.
+`path` is one of the routes in §4, or `<other>`.
 
 `mademind_embed_cycles_total` has `result` `ok`, `partial` (some chunks could not be embedded; `mademind_embed_errors_total` counts them) or `failed`; only `ok` moves the last-success timestamp.
 

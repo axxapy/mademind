@@ -139,18 +139,18 @@ pub fn metrics_render() -> String {
     out
 }
 
-/// Cardinality guard for the http_requests path label: cap length and
-/// collapse anything but plain URL path characters into "<other>".
-pub fn normalize_path_label(path: &str) -> String {
-    if path.len() <= 64
-        && path
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'_' | b'.' | b'-' | b'~'))
-    {
-        path.to_string()
-    } else {
-        "<other>".into()
-    }
+/// The routes there are, as `path` labels of http_requests; anything else is
+/// "<other>", or any caller could fill the memory with made-up paths.
+const ROUTES: &[&str] = &[
+    "/healthz", "/metrics", "/file", "/query", "/search", "/health", "/mcp",
+];
+
+pub fn normalize_path_label(path: &str) -> &'static str {
+    ROUTES
+        .iter()
+        .find(|r| **r == path)
+        .copied()
+        .unwrap_or("<other>")
 }
 
 #[cfg(test)]
@@ -193,5 +193,7 @@ mod tests {
         let long = format!("/{}", "a".repeat(100));
         assert_eq!(normalize_path_label(&long), "<other>");
         assert_eq!(normalize_path_label("/a b?x"), "<other>");
+        assert_eq!(normalize_path_label("/made-up"), "<other>");
+        assert_eq!(normalize_path_label("/mcp/x"), "<other>");
     }
 }

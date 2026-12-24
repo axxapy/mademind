@@ -131,7 +131,7 @@ async fn count_requests(req: Request, next: Next) -> Response {
     let resp = next.run(req).await;
     metric_add(
         "mademind_http_requests_total",
-        &[("path", path.as_str()), ("code", resp.status().as_str())],
+        &[("path", path), ("code", resp.status().as_str())],
         1.0,
     );
     resp
