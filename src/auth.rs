@@ -12,6 +12,9 @@
 //!
 //! Allowed clients come from [auth] clients: { id, public_key }, where
 //! public_key is an OpenSSH ssh-ed25519 public key line body.
+//! Each has the list of collections it sees; so has a rule with
+//! `required = false`, for unsigned requests (src/access.rs). A signature that
+//! is there must hold, wherever it comes from.
 //! Replay protection: a signature that already passed within the timestamp
 //! window is rejected (in-memory seen-cache). A captured request can't be
 //! replayed or altered (method/path/body are bound into the signature).
@@ -22,9 +25,12 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 
 use axum::http::HeaderMap;
+use ed25519_dalek::VerifyingKey;
 use sha2::Digest;
 
-use crate::config::{AuthConfig, AuthRule};
+use crate::access::Access;
+use crate::config::{AuthConfig, AuthRule, ClientKey, EngineKind};
+use crate::scope::Collections;
 
 pub const AUTH_VERSION: &str = "mademind-auth-v1";
 pub const HDR_CLIENT: &str = "x-mademind-client";
@@ -43,25 +49,39 @@ pub enum AuthError {
 type SeenCache = HashMap<String, i64>; // signature -> last second its timestamp is accepted
 
 #[derive(Debug)]
+struct Client {
+    key: VerifyingKey,
+    access: Access,
+}
+
+#[derive(Debug)]
+struct Rule {
+    ips: Vec<String>,
+    clients: Vec<String>,
+    /// What unsigned requests see; None = there must be a signature.
+    unsigned: Option<Access>,
+}
+
+#[derive(Debug)]
 pub struct AuthState {
-    keys: HashMap<String, ed25519_dalek::VerifyingKey>,
+    clients: HashMap<String, Client>,
     tolerance: i64,
     seen: Mutex<SeenCache>,
-    rules: Vec<AuthRule>,
+    rules: Vec<Rule>,
 }
 
 impl AuthState {
     /// First rule (top to bottom) whose `ips` contains `src`. Always yields a
     /// rule when the config has an `any` catch-all; None otherwise.
-    fn rule_for(&self, src: &str) -> Option<&AuthRule> {
+    fn rule_for(&self, src: &str) -> Option<&Rule> {
         self.rules
             .iter()
             .find(|r| r.ips.iter().any(|ip| ip_in_cidr(src, ip)))
     }
 
     /// Everything about a signature that can be judged without the body.
-    fn claim(&self, client: &str, ts: &str, sig: &str, now: i64) -> Result<Claim<'_>, AuthError> {
-        let key = self.keys.get(client).ok_or(AuthError::UnknownClient)?;
+    fn claim(&self, id: &str, ts: &str, sig: &str, now: i64) -> Result<Claim<'_>, AuthError> {
+        let client = self.clients.get(id).ok_or(AuthError::UnknownClient)?;
         if !ts.bytes().all(|b| b.is_ascii_digit()) || ts.len() > 20 {
             return Err(AuthError::BadTimestamp);
         }
@@ -76,8 +96,8 @@ impl AuthState {
             ed25519_dalek::Signature::from_slice(&sig).map_err(|_| AuthError::BadSignature)?;
         Ok(Claim {
             auth: self,
-            key,
-            client: client.to_string(),
+            client,
+            id: id.to_string(),
             ts,
             sig,
         })
@@ -88,16 +108,17 @@ impl AuthState {
 #[derive(Debug)]
 pub struct Claim<'a> {
     auth: &'a AuthState,
-    key: &'a ed25519_dalek::VerifyingKey,
-    client: String,
+    client: &'a Client,
+    id: String,
     ts: i64,
     sig: ed25519_dalek::Signature,
 }
 
 impl Claim<'_> {
     fn check(&self, method: &str, url: &str, body: &[u8], now: i64) -> Result<(), AuthError> {
-        let message = signing_message(&self.client, self.ts, method, url, body);
-        self.key
+        let message = signing_message(&self.id, self.ts, method, url, body);
+        self.client
+            .key
             .verify_strict(message.as_bytes(), &self.sig)
             .map_err(|_| AuthError::BadSignature)?;
         // Signature valid: record it so the exact same signature is rejected
@@ -113,10 +134,17 @@ impl Claim<'_> {
         Ok(())
     }
 
-    /// Check the signature over the complete request. `url` is the request
-    /// target as sent (path + query).
-    pub fn verify(&self, method: &str, url: &str, body: &[u8], now: i64) -> Result<(), Rejection> {
-        self.check(method, url, body, now).map_err(rejection)
+    /// Check the signature over the complete request; what the client may see
+    /// if it holds. `url` is the request target as sent (path + query).
+    pub fn verify(
+        &self,
+        method: &str,
+        url: &str,
+        body: &[u8],
+        now: i64,
+    ) -> Result<Access, Rejection> {
+        self.check(method, url, body, now).map_err(rejection)?;
+        Ok(self.client.access.clone())
     }
 }
 
@@ -139,40 +167,44 @@ fn header_value(headers: &HeaderMap, name: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// What the headers of a request say about its sender.
+#[derive(Debug)]
+pub enum Sender<'a> {
+    /// Must still verify against the request.
+    Signed(Claim<'a>),
+    /// Unsigned, from a source that needn't sign; what it may see.
+    Unsigned(Access),
+}
+
 /// First half of authentication, from the source address and headers alone (so
 /// a hopeless request is refused before its body is read). Resolution: no
-/// matching rule -> 403; matching rule with `required = false` -> None (no
-/// signature needed); else the client id must be in the rule's `clients`, and
-/// the returned claim must verify against the request.
+/// matching rule -> 403; matching rule with `required = false` -> unsigned, or
+/// a claim by any known client if there is any signature header; else a claim
+/// by one of the rule's `clients`.
 pub fn precheck<'a>(
     auth: &'a AuthState,
     src: &str,
     headers: &HeaderMap,
     now: i64,
-) -> Result<Option<Claim<'a>>, Rejection> {
+) -> Result<Sender<'a>, Rejection> {
     let Some(rule) = auth.rule_for(src) else {
         return Err((403, "no auth rule for source"));
     };
-    if !rule.required {
-        return Ok(None);
+    if let Some(access) = &rule.unsigned {
+        let signs = |name: &&str| headers.contains_key(*name);
+        if ![HDR_CLIENT, HDR_TIMESTAMP, HDR_SIGNATURE].iter().any(signs) {
+            return Ok(Sender::Unsigned(access.clone()));
+        }
     }
     let client = header_value(headers, HDR_CLIENT).ok_or((401, "missing X-Mademind-Client"))?;
-    if !rule.clients.iter().any(|c| c == &client) {
+    if rule.unsigned.is_none() && !rule.clients.contains(&client) {
         return Err((401, "client not allowed for this source"));
     }
     let ts = header_value(headers, HDR_TIMESTAMP).ok_or((401, "missing X-Mademind-Timestamp"))?;
     let sig = header_value(headers, HDR_SIGNATURE).ok_or((401, "missing X-Mademind-Signature"))?;
     auth.claim(&client, &ts, &sig, now)
-        .map(Some)
+        .map(Sender::Signed)
         .map_err(rejection)
-}
-
-/// The claim of a request that is signed although its source needn't, by any
-/// known client.
-pub fn volunteered<'a>(auth: &'a AuthState, headers: &HeaderMap, now: i64) -> Option<Claim<'a>> {
-    let [client, ts, sig] =
-        [HDR_CLIENT, HDR_TIMESTAMP, HDR_SIGNATURE].map(|h| header_value(headers, h));
-    auth.claim(&client?, &ts?, &sig?, now).ok()
 }
 
 /// The exact bytes a client signs (and the server verifies) for one request.
@@ -259,66 +291,126 @@ fn sha256_hex(data: &[u8]) -> String {
 
 /// A rule that can't mean what was written would lock clients out, or let the
 /// next rule decide.
-fn check_rules(
-    rules: &[AuthRule],
-    keys: &HashMap<String, ed25519_dalek::VerifyingKey>,
-) -> Result<(), String> {
-    for r in rules {
-        if let Some(id) = r.clients.iter().find(|id| !keys.contains_key(*id)) {
-            return Err(format!("rule references undefined client {id:?}"));
-        }
-        let valid = |ip: &String| ip.eq_ignore_ascii_case("any") || parse_cidr(ip).is_some();
-        if let Some(ip) = r.ips.iter().find(|ip| !valid(ip)) {
-            return Err(format!("rule has an invalid network {ip:?} (want e.g. \"192.168.1.0/24\", \"::1\" or \"any\")"));
-        }
+fn check_rule(r: &AuthRule, clients: &HashMap<String, Client>) -> Result<(), String> {
+    if let Some(id) = r.clients.iter().find(|id| !clients.contains_key(*id)) {
+        return Err(format!("rule references undefined client {id:?}"));
+    }
+    let valid = |ip: &String| ip.eq_ignore_ascii_case("any") || parse_cidr(ip).is_some();
+    if let Some(ip) = r.ips.iter().find(|ip| !valid(ip)) {
+        return Err(format!(
+            "rule has an invalid network {ip:?} (want e.g. \"192.168.1.0/24\", \"::1\" or \"any\")"
+        ));
     }
     Ok(())
 }
 
-/// Build auth state from config. No rules -> None (disabled). A rule naming
-/// an undefined client is a loud exit (never run with the wrong allowlist).
-pub fn load_auth_state(cfg: &AuthConfig) -> Option<Arc<AuthState>> {
+/// The `collections` of `entry` (a client or a rule), which it must have.
+fn check_access(
+    entry: &str,
+    list: &Option<Vec<String>>,
+    collections: &Collections,
+    kind: EngineKind,
+) -> Result<Access, String> {
+    let Some(list) = list else {
+        return Err(format!(
+            "{entry} doesn't say which collections it sees; add collections = [\"*\"] for all of them, or a list of names, e.g. collections = [{:?}]",
+            collections.keys().next().map_or("notes", String::as_str)
+        ));
+    };
+    let access = Access::parse(list, collections).map_err(|e| format!("{entry}: {e}"))?;
+    if kind == EngineKind::External && access != Access::All {
+        return Err(format!(
+            "{entry} is limited to some collections, which the external engine can't enforce; use collections = [\"*\"] or the builtin engine"
+        ));
+    }
+    Ok(access)
+}
+
+/// The clients and rules of `cfg`, or why the server can't run with them.
+pub fn check_config(
+    cfg: &AuthConfig,
+    collections: &Collections,
+    kind: EngineKind,
+) -> Result<AuthState, String> {
+    let mut clients = HashMap::new();
+    for ClientKey {
+        id,
+        public_key,
+        collections: list,
+    } in &cfg.clients
+    {
+        let access = check_access(&format!("client {id:?}"), list, collections, kind)?;
+        let key = parse_public_key(public_key)
+            .and_then(|raw| VerifyingKey::from_bytes(&raw).map_err(|e| format!("bad key: {e}")));
+        match key {
+            Ok(key) => {
+                if clients.insert(id.clone(), Client { key, access }).is_some() {
+                    return Err(format!("client {id:?} is defined twice"));
+                }
+            }
+            Err(e) => eprintln!("mademind: auth: skipping client {id}: {e}"),
+        }
+    }
+    let mut rules = vec![];
+    for r in &cfg.rules {
+        check_rule(r, &clients)?;
+        let entry = format!("rule for ips = {:?}", r.ips);
+        let unsigned = if !r.required {
+            Some(check_access(&entry, &r.collections, collections, kind)?)
+        } else if r.collections.is_some() {
+            return Err(format!(
+                "{entry} has collections and required = true; they are for unsigned requests (required = false), signed ones see what their client's collections say"
+            ));
+        } else {
+            None
+        };
+        rules.push(Rule {
+            ips: r.ips.clone(),
+            clients: r.clients.clone(),
+            unsigned,
+        });
+    }
+    Ok(AuthState {
+        clients,
+        tolerance: cfg.tolerance_secs,
+        seen: Mutex::new(HashMap::new()),
+        rules,
+    })
+}
+
+/// Build auth state from config. No rules -> None (disabled). A config that
+/// check_config refuses is a loud exit (never run with the wrong allowlist).
+pub fn load_auth_state(
+    cfg: &AuthConfig,
+    collections: &Collections,
+    kind: EngineKind,
+) -> Option<Arc<AuthState>> {
     if cfg.rules.is_empty() {
         eprintln!("mademind: auth disabled (no [auth] rules)");
         return None;
     }
-    let mut keys = HashMap::new();
-    for c in &cfg.clients {
-        match parse_public_key(&c.public_key) {
-            Ok(raw) => match ed25519_dalek::VerifyingKey::from_bytes(&raw) {
-                Ok(k) => {
-                    keys.insert(c.id.clone(), k);
-                }
-                Err(e) => eprintln!("mademind: auth: bad key for client {}: {e}", c.id),
-            },
-            Err(e) => eprintln!("mademind: auth: skipping client {}: {e}", c.id),
-        }
-    }
-    if let Err(e) = check_rules(&cfg.rules, &keys) {
+    let state = check_config(cfg, collections, kind).unwrap_or_else(|e| {
         eprintln!("mademind: auth: {e} — refusing to start");
         std::process::exit(3);
-    }
+    });
     eprintln!(
         "mademind: auth on — {} client(s): {}, {} rule(s)",
-        keys.len(),
-        keys.keys()
+        state.clients.len(),
+        state
+            .clients
+            .keys()
             .map(|s| s.as_str())
             .collect::<Vec<_>>()
             .join(", "),
-        cfg.rules.len()
+        state.rules.len()
     );
-    Some(Arc::new(AuthState {
-        keys,
-        tolerance: cfg.tolerance_secs,
-        seen: Mutex::new(HashMap::new()),
-        rules: cfg.rules.clone(),
-    }))
+    Some(Arc::new(state))
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
+    use ed25519_dalek::{Signer, SigningKey};
 
     pub fn test_keypair(client_id: &str) -> (SigningKey, VerifyingKey, String) {
         let sk = SigningKey::from_bytes(&[7u8; 32]);
@@ -336,7 +428,9 @@ pub(crate) mod tests {
     impl AuthState {
         /// Turn every rule into `required = false`.
         pub fn open_to_all(&mut self) {
-            self.rules.iter_mut().for_each(|r| r.required = false);
+            for r in &mut self.rules {
+                r.unsigned = Some(Access::All);
+            }
         }
 
         #[allow(clippy::too_many_arguments)]
@@ -364,10 +458,10 @@ pub(crate) mod tests {
         headers: &HeaderMap,
         body: &[u8],
         now: i64,
-    ) -> Result<(), Rejection> {
+    ) -> Result<Access, Rejection> {
         match precheck(auth, src, headers, now)? {
-            Some(claim) => claim.verify(method, url, body, now),
-            None => Ok(()),
+            Sender::Signed(claim) => claim.verify(method, url, body, now),
+            Sender::Unsigned(access) => Ok(access),
         }
     }
 
@@ -389,15 +483,20 @@ pub(crate) mod tests {
         (client.to_string(), ts.to_string(), b64)
     }
 
+    fn known(id: &str, key: VerifyingKey) -> HashMap<String, Client> {
+        let access = Access::All;
+        HashMap::from([(id.to_string(), Client { key, access })])
+    }
+
     pub fn auth_state_for(vk: VerifyingKey, client: &str, tolerance: i64) -> AuthState {
         AuthState {
-            keys: HashMap::from([(client.to_string(), vk)]),
+            clients: known(client, vk),
             tolerance,
             seen: Mutex::new(HashMap::new()),
-            rules: vec![AuthRule {
+            rules: vec![Rule {
                 ips: vec!["any".into()],
-                required: true,
                 clients: vec![client.to_string()],
+                unsigned: None,
             }],
         }
     }
@@ -432,14 +531,14 @@ pub(crate) mod tests {
     #[test]
     fn rules_that_cannot_match_are_refused() {
         let (_sk, vk, _line) = test_keypair("laptop");
-        let keys = HashMap::from([("laptop".to_string(), vk)]);
+        let clients = known("laptop", vk);
         let check = |ip: &str, client: &str| {
             let rule = AuthRule {
                 ips: vec!["127.0.0.1".into(), ip.into()],
                 clients: vec![client.into()],
                 ..AuthRule::default()
             };
-            check_rules(&[rule], &keys)
+            check_rule(&rule, &clients)
         };
         for ok in ["any", "::1", "10.0.0.0/8", "2001:db8::/48", "0.0.0.0/0"] {
             assert_eq!(check(ok, "laptop"), Ok(()));
@@ -464,30 +563,158 @@ pub(crate) mod tests {
     fn rule_for_picks_first_matching_cidr() {
         let (_sk, vk, _line) = test_keypair("laptop");
         let a = AuthState {
-            keys: HashMap::from([("laptop".to_string(), vk)]),
+            clients: known("laptop", vk),
             tolerance: 300,
             seen: Mutex::new(HashMap::new()),
             rules: vec![
-                AuthRule {
+                Rule {
                     ips: vec!["127.0.0.1/32".into(), "::1/128".into()],
-                    required: false,
                     clients: vec![],
+                    unsigned: Some(Access::All),
                 },
-                AuthRule {
+                Rule {
                     ips: vec!["192.168.1.0/24".into()],
-                    required: true,
                     clients: vec!["laptop".into()],
+                    unsigned: None,
                 },
-                AuthRule {
+                Rule {
                     ips: vec!["any".into()],
-                    required: true,
                     clients: vec!["laptop".into()],
+                    unsigned: None,
                 },
             ],
         };
-        assert!(!a.rule_for("127.0.0.1").unwrap().required);
-        assert!(a.rule_for("192.168.1.55").unwrap().required);
-        assert!(a.rule_for("8.8.8.8").unwrap().required); // falls to any
+        let open = |src| a.rule_for(src).unwrap().unsigned.is_some();
+        assert!(open("127.0.0.1"));
+        assert!(!open("192.168.1.55"));
+        assert!(!open("8.8.8.8")); // falls to any
+    }
+
+    #[test]
+    fn collections_are_checked() {
+        let (_sk, _vk, key) = test_keypair("laptop");
+        let known: Collections = ["family", "work"]
+            .map(|n| (n.to_string(), crate::scope::tests::markdown("/x".as_ref())))
+            .into();
+        let list = |names: &[&str]| Some(names.iter().map(|n| n.to_string()).collect());
+        let check = |client: Option<Vec<String>>, rule: Option<Vec<String>>, required, kind| {
+            let cfg = AuthConfig {
+                clients: vec![ClientKey {
+                    id: "laptop".into(),
+                    public_key: key.clone(),
+                    collections: client,
+                }],
+                rules: vec![AuthRule {
+                    ips: vec!["10.0.0.0/8".into()],
+                    required,
+                    collections: rule,
+                    clients: vec![],
+                }],
+                ..AuthConfig::default()
+            };
+            check_config(&cfg, &known, kind).map(|a| {
+                let client = a.clients["laptop"].access.clone();
+                (client, a.rules[0].unsigned.clone())
+            })
+        };
+        let (builtin, external) = (EngineKind::Builtin, EngineKind::External);
+        let only = |names: &[&str]| Access::Only(names.iter().map(|n| n.to_string()).collect());
+        assert_eq!(
+            check(list(&["*"]), list(&["work", "family"]), false, builtin),
+            Ok((Access::All, Some(only(&["family", "work"]))))
+        );
+        assert_eq!(check(list(&[]), None, true, builtin), Ok((only(&[]), None)));
+        assert!(check(list(&["*"]), list(&["*"]), false, external).is_ok());
+
+        let (all, rule) = (list(&["*"]), "rule for ips = [\"10.0.0.0/8\"]");
+        for (client, unsigned, required, kind, want) in [
+            // each names the entry, and what to write instead
+            (
+                None,
+                None,
+                true,
+                builtin,
+                ["client \"laptop\"", "add collections = [\"*\"]"],
+            ),
+            (
+                all.clone(),
+                None,
+                false,
+                builtin,
+                [rule, "add collections = [\"*\"]"],
+            ),
+            (
+                all.clone(),
+                all.clone(),
+                true,
+                builtin,
+                [rule, "required = true"],
+            ),
+            (
+                list(&["*", "work"]),
+                None,
+                true,
+                builtin,
+                ["client \"laptop\"", "only entry"],
+            ),
+            (
+                all.clone(),
+                list(&["work", "*"]),
+                false,
+                builtin,
+                [rule, "only entry"],
+            ),
+            (
+                list(&["wor*"]),
+                None,
+                true,
+                builtin,
+                ["client \"laptop\"", "\"wor*\""],
+            ),
+            (
+                all.clone(),
+                list(&["Work"]),
+                false,
+                builtin,
+                [rule, "family, work"],
+            ),
+            (
+                list(&["work"]),
+                None,
+                true,
+                external,
+                ["client \"laptop\"", "external engine"],
+            ),
+            (
+                list(&[]),
+                None,
+                true,
+                external,
+                ["client \"laptop\"", "external engine"],
+            ),
+            (
+                all.clone(),
+                list(&["work"]),
+                false,
+                external,
+                [rule, "external engine"],
+            ),
+        ] {
+            let e = check(client, unsigned, required, kind).unwrap_err();
+            assert!(want.iter().all(|w| e.contains(w)), "{want:?}: {e}");
+        }
+
+        let twice = ClientKey {
+            id: "laptop".into(),
+            public_key: key.clone(),
+            collections: all,
+        };
+        let cfg = AuthConfig {
+            clients: vec![twice.clone(), twice],
+            ..AuthConfig::default()
+        };
+        let e = check_config(&cfg, &known, builtin).unwrap_err();
+        assert!(e.contains("twice"), "{e}");
     }
 
     #[test]

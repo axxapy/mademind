@@ -47,6 +47,8 @@ x-mademind-signature: base64(Ed25519(key, "mademind-auth-v1\n<client id>\n<times
 
 Easiest: let the shipped clients do it — the `mademind` CLI signs every request (`mademind query …`, or raw: `mademind request POST /query '<json>'`); without the binary, `bun clients/mademind-auth.ts request POST /query '<json>'`. Key in `~/.config/mademind/<id>.key`, created by `mademind genkey`. The same signature can't be reused: the shipped clients vary each request, your own code has to when it sends two identical requests in the same second (append whitespace to the JSON body). `GET /healthz` and `GET /metrics` are always open.
 
+The server may let you see only some collections. The others don't exist for you: naming one in `collections` is the same error (400) as a name that isn't there, and `status` lists what you have.
+
 **Freshness.** The index follows the files: keyword search sees a saved note within ~3 s, semantic search within ~10 min. Don't try to trigger re-indexing.
 
 ## Working on this repo
@@ -69,12 +71,14 @@ Where things are:
 | `src/config.rs`          | `config.toml` schema, defaults, env overrides                                                |
 | `src/http.rs`            | axum router, auth layer, request metrics                                                     |
 | `src/auth.rs`            | signature verification, per-IP rules                                                         |
+| `src/access.rs`          | which collections a request may see (decided in `auth.rs`)                                   |
 | `src/host.rs`            | Host names accepted without a signature (DNS rebinding)                                      |
 | `src/files.rs`           | `/file`                                                                                      |
 | `src/scope.rs`           | which files a collection covers (same rules as the engine's indexer)                         |
 | `src/engine/builtin.rs`  | rqmd in-process: query, update and embed threads, REST `/query`                              |
 | `src/engine/worker.rs`   | a thread that owns an rqmd store and runs tasks on it                                        |
 | `src/engine/mcp.rs`      | MCP handler (rmcp): instructions rebuilt from the live index, resources                      |
+| `src/engine/scoped.rs`   | the index limited to those collections: the only way MCP and REST handlers reach the store   |
 | `src/engine/tools.rs`    | the MCP tools: descriptions, schemas, results; the search behind REST `/query`               |
 | `src/engine/external.rs` | qmd child process: supervisor, proxy, `update`/`embed` commands                              |
 | `src/watcher.rs`         | inotify + debounce                                                                           |
@@ -86,6 +90,7 @@ Things that bite:
 
 - `config.reference.toml` must match `Config::default()` (a test checks); update both together. `config.example.toml` is the short starting point (also tested to parse).
 - The pi extension inlines its own copy of the signing code (pi loads one file) — keep it in sync with `clients/lib/auth.ts` and `src/auth.rs`. How requests are made unique (`make_unique` in `src/client.rs`, `makeUnique` in `clients/lib/auth.ts`, `signedFetch` in the extension) must keep working with released servers and with qmd behind them.
+- Whatever answers with notes, or with anything about them (names, counts, contexts, suggestions, error texts), must respect the request's `Access`. New tools get a `ScopedStore`, never the store itself; `src/engine/access_tests.rs` checks each of them.
 - The search engine is vendored: `vendor/rqmd-core`, a patched copy of 0.2.1. Read [vendor/README.md](vendor/README.md) before touching it and list every local change there. Its tests: `RQMD_SKIP_LLM_TESTS=1 cargo test -p rqmd-core` (without the variable they download ~1 GB of models to `~/.cache/qmd`).
 - Clients know the builtin engine's tools and answers by the letter: `src/engine/wire_tests.rs` compares them with recorded ones (`testdata/wire.json`). Change that file only for a change clients are meant to see. The same file has an ignored test with real models: `cargo test query_with_models -- --ignored`.
 - Code taken from other projects keeps its notice: list it in `THIRD-PARTY-LICENSES`, which ships next to `LICENSE`.

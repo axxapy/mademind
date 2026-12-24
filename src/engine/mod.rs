@@ -1,11 +1,15 @@
 //! Search engines behind one interface: the builtin rqmd (linked in, runs
 //! in-process) or an external qmd binary (child processes + reverse proxy).
 
+#[cfg(all(test, feature = "builtin-engine"))]
+mod access_tests;
 #[cfg(feature = "builtin-engine")]
 pub mod builtin;
 pub mod external;
 #[cfg(feature = "builtin-engine")]
 mod mcp;
+#[cfg(feature = "builtin-engine")]
+mod scoped;
 #[cfg(feature = "builtin-engine")]
 mod tools;
 #[cfg(all(test, feature = "builtin-engine"))]

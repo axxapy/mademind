@@ -93,6 +93,8 @@ mademind genkey laptop
 
 That saves a private key to `~/.config/mademind/laptop.key` and prints a line to paste into the server's `config.toml` under `[auth] clients` (and add `"laptop"` to a rule's `clients`). The CLI and the clients above pick the key up automatically. (No binary on that machine? `bun clients/mademind-auth.ts genkey laptop` does the same.)
 
+The line's `collections` says what that machine sees: `["*"]` is everything, a list of names just those (`collections = ["notes"]`). The rest doesn't exist for it, in search as in `/file`. What unsigned requests from the server's own machine see is the `collections` of its rule. A request that does carry a signature must have a good one, also from there.
+
 Then tell the clients on that machine where the server is (and, optionally, where this machine has its own copy of each collection, so agents get real local paths to edit) in `~/.config/mademind/client.json`:
 
 ```json
@@ -106,6 +108,8 @@ Then tell the clients on that machine where the server is (and, optionally, wher
 A local path is only shown when the file is actually there, so a machine without a copy never gets a wrong one.
 
 Requests that need no signature must address the server by IP, `localhost` or its own hostname. If you use another name for it (a compose service name, a reverse proxy), list it in `[http] allowed_hosts`.
+
+**Upgrading from 0.2.2 or older:** with `[auth] rules` in the config, the server doesn't start until every entry in `clients` and every rule with `required = false` has `collections`. Add `collections = ["*"]` to each to keep things as they were. A client on the server's own machine that signs with a key the server doesn't know is now refused: add the key to `clients`, or remove it there.
 
 ## Two engines
 

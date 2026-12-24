@@ -1,7 +1,8 @@
 //! GET /file?path=... — serve a note to clients without the notes mounted.
 //! Only what a collection indexes (src/scope.rs); anything else is refused.
 //! `path` is either absolute (inside a collection's root) or a search hit's
-//! own path: `<collection>/<rel>` or `qmd://<collection>/<rel>`.
+//! own path: `<collection>/<rel>` or `qmd://<collection>/<rel>`. A collection
+//! that the request may not see is no collection here.
 
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -9,6 +10,7 @@ use std::path::{Component, Path, PathBuf};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 
+use crate::access::Access;
 use crate::scope::{Collections, Scope};
 
 pub const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
@@ -72,14 +74,15 @@ struct Target<'a> {
 }
 
 /// Every collection path `raw` can stand for. Empty for anything outside the
-/// collections, including `..` traversal (also after percent-decoding, so
+/// collections that `access` allows, including `..` traversal (also after percent-decoding, so
 /// `%2e%2e` does not bypass the check). Looks at the text only.
-fn targets<'a>(raw: &str, collections: &'a Collections) -> Vec<Target<'a>> {
+fn targets<'a>(raw: &str, collections: &'a Collections, access: &Access) -> Vec<Target<'a>> {
     let p = percent_decode(raw);
     if let Some(abs) = p.strip_prefix('/') {
         // Absolute: a root itself or below one (collections can overlap).
         return collections
             .iter()
+            .filter(|(name, _)| access.allows(name))
             .filter_map(|(name, scope)| {
                 let root = scope.root.to_string_lossy();
                 let below = abs.strip_prefix(root.trim_matches('/'))?;
@@ -95,6 +98,7 @@ fn targets<'a>(raw: &str, collections: &'a Collections) -> Vec<Target<'a>> {
     // A search hit: <collection>/<rel>, optionally qmd://-prefixed.
     let hit = p.strip_prefix("qmd://").unwrap_or(&p);
     hit.split_once('/')
+        .filter(|(name, _)| access.allows(name))
         .and_then(|(name, rel)| {
             let (name, scope) = collections.get_key_value(name)?;
             let rel = relative(rel)?;
@@ -151,9 +155,13 @@ impl Target<'_> {
 
 /// The file `raw` names: canonical path, and `<collection>/<rel>` with its
 /// real name (just `<collection>` when the root is the file itself).
-fn resolve(raw: &str, collections: &Collections) -> Result<(PathBuf, String), Refusal> {
+fn resolve(
+    raw: &str,
+    collections: &Collections,
+    access: &Access,
+) -> Result<(PathBuf, String), Refusal> {
     let mut refusal = Refusal::Forbidden;
-    for t in targets(raw, collections) {
+    for t in targets(raw, collections, access) {
         let found = t.locate();
         // The engine normalises the paths it returns (e.g. `AGENT_MEMORY.md` ->
         // `AGENT-MEMORY.md`); map such a hit back to the file on disk.
@@ -264,11 +272,11 @@ fn serve_file_bytes(target: &Path) -> Response {
 }
 
 /// `query` is the raw query string; only a leading `path=` is accepted.
-pub fn handle_file(query: Option<&str>, collections: &Collections) -> Response {
+pub fn handle_file(query: Option<&str>, collections: &Collections, access: &Access) -> Response {
     let Some(q) = query.and_then(|q| q.strip_prefix("path=")) else {
         return (StatusCode::BAD_REQUEST, "missing path").into_response();
     };
-    let (target, name) = match resolve(q, collections) {
+    let (target, name) = match resolve(q, collections, access) {
         Ok(found) => found,
         Err(Refusal::Forbidden) => return (StatusCode::FORBIDDEN, "forbidden").into_response(),
         Err(Refusal::Missing) => return (StatusCode::NOT_FOUND, "not found").into_response(),
@@ -285,8 +293,18 @@ pub fn handle_file(query: Option<&str>, collections: &Collections) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::EngineKind;
     use crate::scope::tests::markdown;
     use std::collections::BTreeMap;
+
+    fn handle_file(query: Option<&str>, collections: &Collections) -> Response {
+        super::handle_file(query, collections, &Access::All)
+    }
+
+    #[cfg(feature = "builtin-engine")]
+    fn resolve(raw: &str, collections: &Collections) -> Result<(PathBuf, String), Refusal> {
+        super::resolve(raw, collections, &Access::All)
+    }
 
     fn tmpdir(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("mademind-files-{}-{}", tag, std::process::id()));
@@ -301,7 +319,7 @@ mod tests {
 
     /// What `raw` stands for, before looking at the disk.
     fn resolve_data_path(raw: &str, collections: &Collections) -> Option<PathBuf> {
-        targets(raw, collections)
+        targets(raw, collections, &Access::All)
             .iter()
             .map(|t| t.scope.root.join(&t.rel))
             .next()
@@ -312,6 +330,54 @@ mod tests {
             ("notes".into(), PathBuf::from("/data/notes")),
             ("soul".into(), PathBuf::from("/data/agent/SOUL.md")),
         ])
+    }
+
+    /// Collections can overlap: a file is served as part of an allowed one, by
+    /// its rules.
+    #[test]
+    fn other_collections_take_no_part() {
+        let d = tmpdir("access");
+        fs::create_dir_all(d.join("inner/drafts")).unwrap();
+        fs::write(d.join("top.md"), "top").unwrap();
+        fs::write(d.join("inner/a.md"), "a").unwrap();
+        fs::write(d.join("inner/drafts/b.md"), "b").unwrap();
+        let mut both = collections([
+            ("outer".into(), d.clone()),
+            ("inner".into(), d.join("inner")),
+        ]);
+        let outer = Scope::new(EngineKind::Builtin, &d, "**/*.md", &["drafts/".into()]);
+        both.insert("outer".into(), outer.unwrap());
+        let get = |only: &str, path: &str| {
+            let access = Access::from([only.to_string()].as_slice());
+            let r = super::handle_file(Some(&format!("path={path}")), &both, &access);
+            let name = r.headers().get(FILE_HEADER);
+            (
+                r.status().as_u16(),
+                name.map(|v| v.to_str().unwrap().to_string()),
+            )
+        };
+        let abs = |rel: &str| format!("{}/{rel}", d.display());
+        let ok = |name: &str| (200, Some(name.to_string()));
+        assert_eq!(get("inner", &abs("inner/a.md")), ok("inner/a.md"));
+        assert_eq!(get("outer", &abs("inner/a.md")), ok("outer/inner/a.md"));
+        assert_eq!(
+            get("inner", &abs("inner/drafts/b.md")),
+            ok("inner/drafts/b.md")
+        );
+        for (only, path) in [
+            ("inner", abs("top.md")),
+            ("inner", abs("missing.md")),
+            ("inner", "outer/top.md".into()),
+            ("inner", "qmd://outer/top.md".into()),
+            ("inner", "outer%2Ftop.md".into()),
+            ("inner", "nope/top.md".into()),
+            // left out by the only collection allowed
+            ("outer", abs("inner/drafts/b.md")),
+            ("outer", "inner/drafts/b.md".into()),
+        ] {
+            assert_eq!(get(only, &path), (403, None), "{only}: {path}");
+        }
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

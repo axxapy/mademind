@@ -70,6 +70,7 @@ impl Server {
 
     async fn post(&self, path: &str, body: String) -> (u16, Value) {
         let request = Request::post(path)
+            .extension(crate::access::Access::All)
             .header("host", "localhost")
             .header("content-type", "application/json")
             .header("accept", "application/json, text/event-stream")

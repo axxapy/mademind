@@ -520,6 +520,7 @@ pub fn percent_decode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::access::Access;
 
     #[test]
     fn rpc_message_reads_json_and_sse() {
@@ -567,7 +568,7 @@ mod tests {
             crate::auth::tests::check(&state, "10.0.0.5", "POST", url, &headers, body, 1000)
         };
         assert_eq!(check("/query?x=2"), Err((401, "bad signature")));
-        assert_eq!(check("/query?x=1"), Ok(()));
+        assert_eq!(check("/query?x=1"), Ok(Access::All));
         let _ = std::fs::remove_dir_all(&d);
     }
 

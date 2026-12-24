@@ -31,6 +31,7 @@ rqmd's search engine (`rqmd-core` 0.2.1, a patched copy in `vendor/`) linked int
 - **Write side:** two threads with a store handle and a runtime of their own: `indexer` runs updates, `embedder` embed runs, so that notes stay searchable by keyword during a long embed run. rqmd holds SQLite's write lock only for single statements, never during a model call. Vectors are stored by content hash: a note that changes while it is being embedded is picked up by the next run.
 - All handles open the same SQLite index (WAL) with a 30 s busy timeout.
 - Collections are passed inline from `config.toml`; opening a store syncs them into the index (added, changed and removed collections).
+- Search runs each sub-query once over all the collections in question and gives one ranked list, which the fusion then combines. Collections are applied before the limit, so the hits of a small one aren't lost behind better ones elsewhere. (BM25's word statistics still come from the whole index.)
 - Settings reach rqmd and llama.cpp through environment variables set at startup, before any thread exists (§5.3).
 
 ### 2.2 external
@@ -41,6 +42,8 @@ A separate qmd binary (the original Bun qmd, `@tobilu/qmd`).
 - **Supervisor:** spawns `<bin> mcp --http --host <host> --port <port>` on loopback, probes TCP readiness (warns after 120 s), and respawns `retry_seconds` after the child exits. Not spawned when `[external] upstream` is set (proxy-only) or `bin` is empty.
 - **Proxy:** every request the server doesn't answer itself goes to the upstream with method, path, query, headers and body intact (hop-by-hop headers and `Host` dropped). Responses stream back. `[http] timeout_secs` bounds each request; upstream errors and timeouts are 502 `upstream: <error>`.
 - **update / embed:** `<bin> update` and `<bin> embed [-f] [-c <collection>]… [--max-docs-per-batch N] [--max-batch-mb N] [--timeout N]` as child processes.
+
+It can't limit clients to some collections (§6.4).
 
 Known gap: readiness only checks that the port accepts connections, so another process already on that port is mistaken for the child.
 
@@ -72,12 +75,12 @@ Request (`POST /query`; the MCP `query` tool takes the same fields):
 | ---------------------------- | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
 | `searches`                   | `[{type, query}]`, required | `lex` (BM25: prefix match, `"phrase"`, `-exclude`), `vec` (semantic), `hyde` (hypothetical answer). The first sub-search weighs double. |
 | `limit`                      | number                      | Max results                                                                                                                             |
-| `collections`                | `[string]`                  | Restrict to these collections                                                                                                           |
+| `collections`                | `[string]`                  | Search these; left out or empty: those with `include_by_default`                                                                        |
 | `rerank`                     | bool, default true          | LLM query expansion + rerank on CPU; can take minutes on a new query. The builtin engine's MCP `query` tool defaults to false.          |
 | `intent`                     | string                      | What the caller is after; steers snippets                                                                                               |
 | `minScore`, `candidateLimit` | number                      | Score floor; candidates before fusion                                                                                                   |
 
-Response: `{"results": [{"docid", "file", "title", "score", "context", "line", "snippet"}]}`, where `file` is `<collection>/<path>`, `line` is the 1-indexed line of the best match, and `context` is the collection context that applies. Errors: 400 `{"error": …}` for invalid JSON or a missing `searches` array, 500 for engine failures.
+Response: `{"results": [{"docid", "file", "title", "score", "context", "line", "snippet"}]}`, where `file` is `<collection>/<path>`, `line` is the 1-indexed line of the best match, and `context` is the collection context that applies. Errors: 400 `{"error": …}` for invalid JSON, a missing `searches` array or an unknown collection (then there are no results from the others either), 500 for engine failures.
 
 ### 4.2 Files
 
@@ -86,7 +89,7 @@ Response: `{"results": [{"docid", "file", "title", "score", "context", "line", "
 - an absolute path equal to, or below, a collection root (equal when the collection is a single file);
 - a search hit's path: `<collection>/<rel>` or `qmd://<collection>/<rel>`. The engine normalises the paths it returns (e.g. `AGENT_MEMORY.md` → `AGENT-MEMORY.md`); when such a path doesn't exist literally, the builtin engine maps it back to the file on disk.
 
-`/file` serves only what the collection indexes: files matching its `pattern`, not matching its `ignore`, not below a dot directory, `node_modules`, `vendor`, `dist` or `build`, not dot files, and not symlinks (the indexer follows none; the collection root itself may be one). Everything else — also anything with a `..` component, outside every collection, or in an unknown collection — is 403, whether or not it exists. Missing `path` is 400, a missing file 404, files over 2 MiB 413. A served file comes with `x-mademind-file: <collection>/<rel>`: its real path inside the collection (percent-encoded), since hit paths may be normalised.
+`/file` serves only what the collection indexes: files matching its `pattern`, not matching its `ignore`, not below a dot directory, `node_modules`, `vendor`, `dist` or `build`, not dot files, and not symlinks (the indexer follows none; the collection root itself may be one). Everything else — also anything with a `..` component, outside every collection, or in a collection that is unknown or not allowed (§6.4) — is 403, whether or not it exists. Missing `path` is 400, a missing file 404, files over 2 MiB 413. A served file comes with `x-mademind-file: <collection>/<rel>`: its real path inside the collection (percent-encoded), since hit paths may be normalised.
 
 ## 5. Configuration
 
@@ -103,7 +106,7 @@ One TOML file: `$MADEMIND_CONFIG`, default `/config/config.toml`. Every key has 
 | `[http]`               | `port` (8888), `timeout_secs` (600, external proxy only), `allowed_hosts` (`[]`, §6.3)                                                                                                              |
 | `[watcher]`            | `debounce_ms` (2000), `extensions` (`[]`, in addition to what the collections index), `rescan_minutes` (0)                                                                                        |
 | `[embed]`              | `enabled` (true), `interval_minutes` (10), `boot_delay_seconds` (60), `force`, `collections`, `max_docs_per_batch`, `max_batch_mb`, `timeout_minutes` (external only) |
-| `[auth]`               | `clients` (`[{id, public_key}]`), `rules` (`[{ips, required, clients}]`), `tolerance_secs` (300)                                                                      |
+| `[auth]`               | `clients` (`[{id, public_key, collections}]`), `rules` (`[{ips, required, collections, clients}]`), `tolerance_secs` (300)                                            |
 
 `cache_dir` defaults to `$XDG_CACHE_HOME/mademind`, else `~/.cache/mademind`; `db` to `<cache_dir>/index.sqlite`. Downloaded models go to `<cache_dir>/qmd/models/`.
 
@@ -127,7 +130,9 @@ At startup mademind sets `RQMD_CACHE_DIR` and `XDG_CACHE_HOME` = `cache_dir` (rq
 - `required = false` → allowed without a signature, if the request's `Host` is acceptable (§6.3);
 - `required = true` → the request must name a client listed in the rule's `clients` and carry a valid signature, else 401.
 
-No rules at all disables auth. A rule naming a client not defined in `[auth] clients` aborts startup. Without a config file the default is one fail-closed rule (`any`, required, no clients). The example config opens loopback and requires signatures from everyone else.
+A signature is checked wherever the request comes from: one with any `x-mademind-…` signature header must verify, for any known client on a `required = false` source, or is refused with 401. It never falls back to unsigned.
+
+No rules at all disables auth: everything is visible. A rule naming a client not defined in `[auth] clients` aborts startup, and so does a client id defined twice. Without a config file the default is one fail-closed rule (`any`, required, no clients). The example config opens loopback and requires signatures from everyone else.
 
 ### 6.2 Signatures
 
@@ -155,7 +160,20 @@ Keys: `[auth] clients` holds OpenSSH public key bodies (`ssh-ed25519 AAAA…`). 
 
 ### 6.3 Host names
 
-A request let in without a signature (its rule has `required = false`, or auth is disabled) must address the server by a name no outsider can own, or a web page could read notes from a browser on a trusted machine through a domain it points there (DNS rebinding). Accepted in `Host` (and in the HTTP/2 authority or an absolute request URI): IP addresses, `localhost` and `*.localhost`, this machine's hostname (as set, its first label, and `hostname -f`), `host.docker.internal`, and the names in `[http] allowed_hosts`. Port, case and a trailing dot don't matter. Anything else is 403 with a message naming the setting. Signed requests may use any name (also from a source that needn't sign, if the signature verifies), `/healthz` and `/metrics` are exempt, and a request without any `Host` passes, since browsers always send one.
+A request let in without a signature (its rule has `required = false`, or auth is disabled) must address the server by a name no outsider can own, or a web page could read notes from a browser on a trusted machine through a domain it points there (DNS rebinding). Accepted in `Host` (and in the HTTP/2 authority or an absolute request URI): IP addresses, `localhost` and `*.localhost`, this machine's hostname (as set, its first label, and `hostname -f`), `host.docker.internal`, and the names in `[http] allowed_hosts`. Port, case and a trailing dot don't matter. Anything else is 403 with a message naming the setting. Signed requests may use any name (also from a source that needn't sign), `/healthz` and `/metrics` are exempt, and a request without any `Host` passes, since browsers always send one.
+
+### 6.4 Collections
+
+`collections` lists what a request may see: that of the client for a signed request, that of the matching rule for an unsigned one.
+
+- Exact names from `[collections.<name>]`; there are no globs.
+- `["*"]`, which must stand alone, is all of them, including ones added later. `[]` is none.
+- With `[auth] rules`, every client and every `required = false` rule must have the list; a `required = true` rule must not. A missing list, an unknown name, or `"*"` next to names aborts startup with a message naming the entry.
+- The external engine can't enforce a limit: with `kind = "external"`, anything but `["*"]` aborts startup.
+
+A collection that isn't allowed doesn't exist for the request, and is answered like a name that never did. That holds for search (REST and MCP), `/file` (also for absolute paths and overlapping collections), and all of MCP: `get`, `multi_get`, `status`, resources, docids, suggestions, contexts, and the document counts and names in the server's instructions. A document that is in an allowed and in another collection is only ever shown as the allowed one. `[engine] context` applies to every collection and is shown to everyone. `/healthz` and `/metrics` are open and name no collection.
+
+Configs from 0.2.2 and older with `[auth] rules` have to add the lists: `collections = ["*"]` on each client and each `required = false` rule keeps things as they were.
 
 ## 7. Metrics
 
@@ -197,7 +215,7 @@ The binary is also a client, modelled on qmd's CLI so qmd commands, flags and ou
 | `get <file>[:from[:count]]`  | MCP `get` (paths, `#docid`); line numbers on unless `--no-line-numbers`                                               |
 | `multi-get <pattern>`        | MCP `multi_get` (glob or comma list)                                                                                  |
 | `status`                     | MCP `status`: documents, embedding backlog, collections                                                               |
-| `genkey [id]`                | new key in `~/.config/mademind/<id>.key` (0600); prints the `[auth] clients` entry                                    |
+| `genkey [id]`                | new key in `~/.config/mademind/<id>.key` (0600); prints the `[auth] clients` entry (`collections = ["*"]`)             |
 | `request METHOD PATH [BODY]` | raw signed request; exits 1 on a non-2xx answer                                                                       |
 
 Search flags: `-n` (5; 20 for json/files), `-c/--collection` (repeatable), `--all`, `--min-score`, `--intent`, `--no-rerank`, `-C/--candidate-limit`, `--full`, `--line-numbers`, `--format cli|json|files|csv|md|xml` (and `--json`, `--files`, …), `--full-path` (local path where `local_roots` maps the collection, matching engine-normalised names back to real ones). Unknown options are errors; text that starts with `-` goes after `--`. `-h`/`--help` works after every command. qmd's local index commands (`collection`, `context`, `update`, `embed`, …) exit with a pointer to the server config. Settings come from `client.json` as below; requests are signed when a key exists (a key file that can't be read is reported on stderr). Glob patterns match indexed names, which the engine normalises (`a_b.md` is indexed as `a-b.md`), as in qmd.
@@ -218,7 +236,7 @@ All run on Bun, or Node ≥ 22.6 with `--experimental-strip-types`. Per-machine 
 
 - `mademind serve [-c <file>]` runs the server; the config is `-c`, else `$MADEMIND_CONFIG`, else `/config/config.toml`. A missing or invalid config exits with status 2 (no silent defaults). `mademind healthcheck [-c <file>]` exits 0 if the local server answers `/healthz` (the Docker health check). `mademind --version` prints the version; `mademind` alone prints help. Everything else is the client (§8.1).
 - SIGTERM or Ctrl-C: graceful HTTP shutdown, engine shutdown, the external child is stopped.
-- Startup errors (unknown engine, unbindable port, engine that fails to open) exit with status 2; an auth rule with an undefined client or a malformed network exits 3.
+- Startup errors (unknown engine, unbindable port, engine that fails to open) exit with status 2; an `[auth]` section that can't mean what it says (undefined client, malformed network, missing or wrong `collections`, …) exits 3.
 
 ## 10. Builds and releases
 

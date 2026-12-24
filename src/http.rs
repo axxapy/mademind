@@ -6,7 +6,9 @@
 //!   everything else       -> the engine (/mcp, /query, /search, /health)
 //!
 //! Every request except the two open ones passes the auth layer first; one
-//! that gets in without a signature must also name an accepted Host.
+//! that gets in without a signature must also name an accepted Host. The layer
+//! also decides which collections the request may see (`Access`, in its
+//! extensions).
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -17,9 +19,10 @@ use axum::http::{header, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use axum::Router;
+use axum::{Extension, Router};
 
-use crate::auth::{self, AuthState, Rejection};
+use crate::access::Access;
+use crate::auth::{self, AuthState, Rejection, Sender};
 use crate::files::handle_file;
 use crate::host::AllowedHosts;
 use crate::metrics::{metric_add, metrics_render, normalize_path_label, unix_now};
@@ -62,14 +65,18 @@ async fn metrics() -> Response {
         .into_response()
 }
 
-async fn file(State(st): State<Arc<AppState>>, req: Request) -> Response {
-    handle_file(req.uri().query(), &st.collections)
+async fn file(
+    State(st): State<Arc<AppState>>,
+    Extension(access): Extension<Access>,
+    req: Request,
+) -> Response {
+    handle_file(req.uri().query(), &st.collections, &access)
 }
 
 async fn auth_layer(
     State(st): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    req: Request,
+    mut req: Request,
     next: Next,
 ) -> Response {
     let path = req.uri().path();
@@ -78,35 +85,36 @@ async fn auth_layer(
     }
     // IPv4 clients of a dual-stack socket arrive as ::ffff:a.b.c.d.
     let src = peer.ip().to_canonical().to_string();
-    let auth = st.auth.as_deref();
-    let mut claim = match auth.map(|a| auth::precheck(a, &src, req.headers(), unix_now())) {
-        Some(Ok(claim)) => claim,
-        Some(Err(e)) => return reject(e, req.method(), req.uri(), &src),
-        None => None,
+    let sender = match st.auth.as_deref() {
+        Some(auth) => match auth::precheck(auth, &src, req.headers(), unix_now()) {
+            Ok(sender) => sender,
+            Err(e) => return reject(e, req.method(), req.uri(), &src),
+        },
+        None => Sender::Unsigned(Access::All),
     };
-    if claim.is_none() && !st.hosts.accept(req.uri(), req.headers()) {
-        // No page in a browser can sign, so a signature settles it as well.
-        claim = auth.and_then(|a| auth::volunteered(a, req.headers(), unix_now()));
-        if claim.is_none() {
-            return reject(HOST_REFUSED, req.method(), req.uri(), &src);
+    // No page in a browser can sign, so a signature settles the Host as well.
+    if matches!(sender, Sender::Unsigned(_)) && !st.hosts.accept(req.uri(), req.headers()) {
+        return reject(HOST_REFUSED, req.method(), req.uri(), &src);
+    }
+    let access = match sender {
+        Sender::Unsigned(access) => access,
+        Sender::Signed(claim) => {
+            // The signature covers the body: buffer it, check, then pass it on.
+            let (parts, body) = req.into_parts();
+            let Ok(bytes) = axum::body::to_bytes(body, MAX_SIGNED_BODY).await else {
+                return (StatusCode::PAYLOAD_TOO_LARGE, "body too large").into_response();
+            };
+            let url = target(&parts.uri);
+            let access = match claim.verify(parts.method.as_str(), url, &bytes, unix_now()) {
+                Ok(access) => access,
+                Err(e) => return reject(e, &parts.method, &parts.uri, &src),
+            };
+            req = Request::from_parts(parts, Body::from(bytes));
+            access
         }
-    }
-    if auth.is_none() {
-        return next.run(req).await;
-    }
-    // The signature covers the body: buffer it, check, then pass it on.
-    let (parts, body) = req.into_parts();
-    let Ok(bytes) = axum::body::to_bytes(body, MAX_SIGNED_BODY).await else {
-        return (StatusCode::PAYLOAD_TOO_LARGE, "body too large").into_response();
     };
-    if let Some(claim) = claim {
-        let url = target(&parts.uri);
-        if let Err(e) = claim.verify(parts.method.as_str(), url, &bytes, unix_now()) {
-            return reject(e, &parts.method, &parts.uri, &src);
-        }
-    }
-    next.run(Request::from_parts(parts, Body::from(bytes)))
-        .await
+    req.extensions_mut().insert(access);
+    next.run(req).await
 }
 
 /// The request target as sent: path plus `?query`.

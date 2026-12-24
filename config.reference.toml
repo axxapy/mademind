@@ -109,7 +109,13 @@ collections = []
 #   X-Mademind-Signature: base64(Ed25519("mademind-auth-v1\n<id>\n<ts>\n<METHOD> <path?query>\n<sha256-hex(body)>"))
 # signed with the client's key. On the client, `mademind genkey <id>` writes
 # the private key to ~/.config/mademind/<id>.key and prints the
-# `{ id, public_key }` entry to paste into clients below.
+# `{ id, public_key, collections }` entry to paste into clients below.
+#
+# `collections` lists what a client sees; anything else doesn't exist for it.
+# Exact names from [collections.<name>], or ["*"] alone for all of them,
+# including ones added later; [] = nothing. Every client must have it, and so
+# must every rule with required = false, where it is what unsigned requests see.
+# Anything but ["*"] needs the builtin engine.
 
 [auth]
 # ± seconds accepted between the signed timestamp and the server clock.
@@ -117,7 +123,8 @@ tolerance_secs = 300
 # The key allowlist; rule `clients` must reference ids defined here.
 clients = []
 # clients = [
-#   { id = "laptop", public_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI..." },
+#   { id = "laptop", public_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI...", collections = ["*"] },
+#   { id = "tablet", public_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI...", collections = ["notes"] },
 # ]
 
 # Per-source-IP rules. The first matching rule (top to bottom) decides; a
@@ -128,6 +135,7 @@ clients = []
 [[auth.rules]]
 ips = ["127.0.0.1/32", "::1/128"]
 required = false                # this machine: no signature needed
+collections = ["*"]
 clients = []
 
 [[auth.rules]]

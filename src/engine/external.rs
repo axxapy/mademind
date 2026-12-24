@@ -19,6 +19,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Router;
 
 use super::EmbedStats;
+use crate::access::Access;
 use crate::config::{Config, EmbedConfig, ExternalConfig};
 use crate::metrics::{metric_add, metric_set};
 
@@ -257,6 +258,10 @@ pub fn router(ext: Arc<External>) -> Router {
 
 async fn proxy(State(ext): State<Arc<External>>, req: Request) -> Response {
     let (parts, body) = req.into_parts();
+    // qmd knows nothing of access; a config that limits it doesn't get here.
+    if parts.extensions.get::<Access>() != Some(&Access::All) {
+        return (StatusCode::FORBIDDEN, "forbidden").into_response();
+    }
     let pq = parts
         .uri
         .path_and_query()
@@ -619,8 +624,9 @@ mod tests {
 
     async fn call(
         app: Router,
-        req: HttpRequest<Body>,
+        mut req: HttpRequest<Body>,
     ) -> (StatusCode, axum::http::HeaderMap, String) {
+        req.extensions_mut().insert(Access::All);
         let r = app.oneshot(req).await.unwrap();
         let (status, headers) = (r.status(), r.headers().clone());
         let b = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();

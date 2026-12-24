@@ -814,9 +814,9 @@ fn genkey(args: &Args) -> anyhow::Result<i32> {
     };
     let public = client::generate_key(&path)?;
     eprintln!("private key written to {}", path.display());
-    eprintln!("add to the server's config.toml [auth] clients (and to a rule's clients):");
+    eprintln!("add to the server's config.toml [auth] clients (and to a rule's clients); in collections, list the names it may see instead of \"*\" (all) to limit it:");
     println!(
-        "{{ id = \"{id}\", public_key = \"{}\" }}",
+        "{{ id = \"{id}\", public_key = \"{}\", collections = [\"*\"] }}",
         crate::auth::public_key_line(&public)
     );
     if args.pos.first().is_some_and(|i| *i != cfg.client_id) {

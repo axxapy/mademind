@@ -20,18 +20,20 @@ use axum::body::Bytes;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use rqmd_core::{RqmdStore, RqmdStoreOptions, StoreOpsEmbedOptions, UpdateOptions};
 use serde_json::{json, Value};
 use tokio::runtime::Runtime;
 
-use super::mcp::{store_gone, Instructions, McpServer};
+use super::mcp::{Instructions, McpServer};
+use super::scoped::Queries;
 use super::tools::{self, QueryArgs};
 use super::worker::StoreThread;
 use super::EmbedStats;
-use crate::config::{Config, EmbedConfig, EngineConfig};
+use crate::access::Access;
+use crate::config::{AuthConfig, Config, EmbedConfig, EngineConfig};
 
 /// How long a writer waits on a locked database before SQLITE_BUSY.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -95,6 +97,18 @@ fn open_store(opts: RqmdStoreOptions) -> anyhow::Result<RqmdStore> {
     Ok(store)
 }
 
+/// Every access a request can have.
+fn accesses(auth: &AuthConfig) -> Vec<Access> {
+    let clients = auth.clients.iter().map(|c| &c.collections);
+    let rules = auth.rules.iter().map(|r| &r.collections);
+    clients
+        .chain(rules)
+        .flatten()
+        .map(|list| Access::from(list.as_slice()))
+        .chain([Access::All])
+        .collect()
+}
+
 impl Builtin {
     pub fn open(cfg: &Config) -> anyhow::Result<Builtin> {
         let db_path = cfg.engine.db_path();
@@ -119,7 +133,7 @@ impl Builtin {
             config: Some(index),
         };
         let store = open_store(opts.clone())?;
-        let instructions = Instructions::default();
+        let instructions = Instructions::new(accesses(&cfg.auth));
         instructions.refresh(&store);
         Ok(Builtin {
             queries: StoreThread::spawn("queries", store)?,
@@ -131,7 +145,8 @@ impl Builtin {
     }
 
     pub fn router(&self) -> Router {
-        let server = McpServer::new(self.queries.clone(), self.instructions.clone());
+        let queries = Queries::new(self.queries.clone());
+        let server = McpServer::new(queries.clone(), self.instructions.clone());
         // Host validation is off: requests reach this router only through the
         // auth layer, and LAN clients send their own Host (rmcp's default
         // allows loopback names only). Stateless: every tool is a plain
@@ -145,8 +160,9 @@ impl Builtin {
                 .with_json_response(true)
                 .disable_allowed_hosts(),
         );
-        let queries = self.queries.clone();
-        let query = move |body: Bytes| rest_query(queries.clone(), body);
+        let query = move |Extension(access): Extension<Access>, body: Bytes| {
+            rest_query(queries.clone(), access, body)
+        };
         let started = self.started;
         Router::new()
             .route(
@@ -226,6 +242,13 @@ impl Builtin {
         .await?
     }
 
+    /// Search with `llm` instead of a real model.
+    #[cfg(test)]
+    pub async fn set_query_llm(&self, llm: Arc<dyn rqmd_core::Llm>) {
+        let set = |store: &mut RqmdStore, _: &Runtime| store.set_llm(llm);
+        self.queries.run(set).await.unwrap();
+    }
+
     /// Tear down the query side's LLM workers.
     pub async fn shutdown(&self) {
         let stop = |store: &mut RqmdStore, rt: &Runtime| rt.block_on(store.shutdown());
@@ -234,7 +257,7 @@ impl Builtin {
 }
 
 /// `POST /query` and `/search`: the `query` tool's search as plain JSON.
-async fn rest_query(queries: StoreThread, body: Bytes) -> Response {
+async fn rest_query(queries: Queries, access: Access, body: Bytes) -> Response {
     let bad_request = |msg: &str| error_json(StatusCode::BAD_REQUEST, msg);
     let Ok(params) = serde_json::from_slice::<Value>(&body) else {
         return bad_request("Invalid JSON body");
@@ -247,13 +270,19 @@ async fn rest_query(queries: StoreThread, body: Bytes) -> Response {
         Err(e) => return bad_request(&format!("Invalid request: {e}")),
     };
     let found = queries
-        .run(move |store, rt| rt.block_on(tools::run_query(store, &args)))
+        .run(access, move |store, rt| {
+            Ok(match args.collections(store) {
+                Ok(selected) => rt
+                    .block_on(tools::run_query(store, &args, selected))
+                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e)),
+                Err(e) => Err((StatusCode::BAD_REQUEST, e)),
+            })
+        })
         .await
-        .map_err(store_gone)
-        .flatten();
+        .unwrap_or_else(|e| Err((StatusCode::INTERNAL_SERVER_ERROR, e)));
     match found {
         Ok(hits) => Json(json!({ "results": hits })).into_response(),
-        Err(e) => error_json(StatusCode::INTERNAL_SERVER_ERROR, &e.message),
+        Err((status, e)) => error_json(status, &e.message),
     }
 }
 
@@ -262,7 +291,7 @@ fn error_json(status: StatusCode, msg: &str) -> Response {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::config::CollectionConfig;
     use axum::body::Body;
@@ -309,6 +338,7 @@ mod tests {
             .router()
             .oneshot(
                 Request::post("/query")
+                    .extension(Access::All)
                     .header("content-type", "application/json")
                     .body(Body::from(body))
                     .unwrap(),
@@ -334,6 +364,7 @@ mod tests {
             .router()
             .oneshot(
                 Request::post("/mcp")
+                    .extension(Access::All)
                     .header("host", "localhost")
                     .header("content-type", "application/json")
                     .header("accept", "application/json, text/event-stream")
@@ -353,7 +384,12 @@ mod tests {
         // Missing searches -> 400, same as qmd.
         let resp = engine
             .router()
-            .oneshot(Request::post("/query").body(Body::from("{}")).unwrap())
+            .oneshot(
+                Request::post("/query")
+                    .extension(Access::All)
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(resp.status(), 400);
@@ -445,7 +481,8 @@ mod tests {
                 .unwrap()
         });
 
-        let serve = |p: &str| crate::files::handle_file(Some(&format!("path={p}")), &scopes);
+        let serve =
+            |p: &str| crate::files::handle_file(Some(&format!("path={p}")), &scopes, &Access::All);
         let served: BTreeSet<String> = files
             .iter()
             .chain(&["link.md", "linkdir/secret.md", "inside.md"])
@@ -495,7 +532,7 @@ mod tests {
     }
 
     /// An embedding model that takes its time and knows three dimensions.
-    struct SlowLlm;
+    pub struct SlowLlm;
 
     #[async_trait::async_trait]
     impl rqmd_core::Llm for SlowLlm {
@@ -668,6 +705,7 @@ mod tests {
         let rpc = |method: &str, params: Value| {
             let msg = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
             let req = Request::post("/mcp")
+                .extension(Access::All)
                 .header("host", "localhost")
                 .header("content-type", "application/json")
                 .header("accept", "application/json, text/event-stream")

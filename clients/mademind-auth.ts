@@ -37,8 +37,8 @@ async function main(cmd: string | undefined, rest: string[]): Promise<number> {
       mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
       writeFileSync(file, Buffer.concat([seed, pub]).toString("hex") + "\n", { mode: 0o600, flag: "wx" });
       console.error(`private key written to ${file}`);
-      console.error(`add to config.toml [auth] clients (and to a rule's clients):`);
-      console.log(`{ id = "${id}", public_key = "${publicKeyLine(pub, id).split(" ").slice(0, 2).join(" ")}" }`);
+      console.error(`add to config.toml [auth] clients (and to a rule's clients); in collections, list the names it may see instead of "*" (all) to limit it:`);
+      console.log(`{ id = "${id}", public_key = "${publicKeyLine(pub, id).split(" ").slice(0, 2).join(" ")}", collections = ["*"] }`);
       return 0;
     }
     case "request": {

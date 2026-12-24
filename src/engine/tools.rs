@@ -14,7 +14,7 @@ use rmcp::ErrorData as McpError;
 use rqmd_core::store::snippet::{add_line_numbers, extract_snippet};
 use rqmd_core::store::virtual_path::encode_qmd_path;
 use rqmd_core::{
-    ExpandedQuery, ExpandedQueryType, FindDocumentOutcome, IndexStatus, MultiGetResult, RqmdStore,
+    ExpandedQuery, ExpandedQueryType, FindDocumentOutcome, IndexStatus, MultiGetResult,
     SearchOptions,
 };
 use serde::de::DeserializeOwned;
@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::mcp::ALIASES;
+use super::scoped::{ScopedStore, Selected};
 
 /// `multi_get` skips larger files unless told otherwise.
 const DEFAULT_MAX_BYTES: usize = 10 * 1024;
@@ -176,7 +177,11 @@ pub fn definitions() -> Vec<Tool> {
 }
 
 /// Run a tool by name.
-pub async fn call(store: &RqmdStore, name: &str, args: Value) -> Result<CallToolResult, McpError> {
+pub async fn call(
+    store: ScopedStore<'_>,
+    name: &str,
+    args: Value,
+) -> Result<CallToolResult, McpError> {
     match name {
         "query" => query(store, parse(args)?).await,
         "get" => get(store, parse(args)?),
@@ -192,10 +197,6 @@ pub async fn call(store: &RqmdStore, name: &str, args: Value) -> Result<CallTool
 fn parse<T: DeserializeOwned>(args: Value) -> Result<T, McpError> {
     serde_json::from_value(args)
         .map_err(|e| McpError::invalid_params(format!("invalid arguments: {e}"), None))
-}
-
-fn internal(e: impl ToString) -> McpError {
-    McpError::internal_error(e.to_string(), None)
 }
 
 #[derive(Deserialize)]
@@ -220,6 +221,11 @@ pub struct QueryArgs {
 }
 
 impl QueryArgs {
+    /// The collections to search, if they may be.
+    pub fn collections(&self, store: ScopedStore) -> Result<Selected, McpError> {
+        store.select(self.collections.as_deref())
+    }
+
     /// The sub-query that stands for the whole search in snippets and
     /// summaries: the first lex, else the first vec, else the first.
     fn primary(&self) -> &str {
@@ -249,7 +255,11 @@ pub struct SearchHit {
 }
 
 /// Search, for both the `query` tool and REST `/query`.
-pub async fn run_query(store: &RqmdStore, args: &QueryArgs) -> Result<Vec<SearchHit>, McpError> {
+pub async fn run_query(
+    store: ScopedStore<'_>,
+    args: &QueryArgs,
+    collections: Selected,
+) -> Result<Vec<SearchHit>, McpError> {
     let queries = args
         .searches
         .iter()
@@ -261,23 +271,16 @@ pub async fn run_query(store: &RqmdStore, args: &QueryArgs) -> Result<Vec<Search
             })
         })
         .collect::<Result<Vec<_>, McpError>>()?;
-    let collections = match &args.collections {
-        Some(names) => names.clone(),
-        None => store.default_collection_names().map_err(internal)?,
+    let opts = SearchOptions {
+        queries: Some(queries),
+        limit: Some(args.limit.unwrap_or(10)),
+        min_score: Some(args.min_score.unwrap_or(0.0)),
+        candidate_limit: args.candidate_limit,
+        rerank: Some(args.rerank.unwrap_or(true)),
+        intent: args.intent.clone(),
+        ..Default::default()
     };
-    let results = store
-        .search(SearchOptions {
-            queries: Some(queries),
-            collections: (!collections.is_empty()).then_some(collections),
-            limit: Some(args.limit.unwrap_or(10)),
-            min_score: Some(args.min_score.unwrap_or(0.0)),
-            candidate_limit: args.candidate_limit,
-            rerank: Some(args.rerank.unwrap_or(true)),
-            intent: args.intent.clone(),
-            ..Default::default()
-        })
-        .await
-        .map_err(internal)?;
+    let results = store.search(collections, opts).await?;
     let hits = results.into_iter().map(|r| {
         let found = extract_snippet(
             &r.body,
@@ -319,11 +322,11 @@ fn structured(text: String, data: Value) -> CallToolResult {
     result
 }
 
-async fn query(store: &RqmdStore, mut args: QueryArgs) -> Result<CallToolResult, McpError> {
+async fn query(store: ScopedStore<'_>, mut args: QueryArgs) -> Result<CallToolResult, McpError> {
     // LLM query expansion and reranking on the CPU take minutes, longer than
     // many MCP clients wait.
     args.rerank.get_or_insert(false);
-    let hits = run_query(store, &args).await?;
+    let hits = run_query(store, &args, args.collections(store)?).await?;
     Ok(structured(
         search_summary(&hits, args.primary()),
         json!({ "results": hits }),
@@ -382,13 +385,13 @@ fn split_line_suffix(file: &str) -> (&str, Option<usize>) {
     }
 }
 
-fn get(store: &RqmdStore, args: GetArgs) -> Result<CallToolResult, McpError> {
+fn get(store: ScopedStore, args: GetArgs) -> Result<CallToolResult, McpError> {
     let (path, from_line) = match args.from_line {
         Some(n) => (args.file.as_str(), Some(n)),
         None => split_line_suffix(&args.file),
     };
     let from_line = from_line.map(|n| n.max(1));
-    let found = match store.get(path, false, None).map_err(internal)? {
+    let found = match store.get(path, false)? {
         FindDocumentOutcome::Found(d) => d,
         FindDocumentOutcome::NotFound(nf) => {
             let mut msg = format!("Document not found: {}", args.file);
@@ -402,8 +405,7 @@ fn get(store: &RqmdStore, args: GetArgs) -> Result<CallToolResult, McpError> {
         }
     };
     let mut text = store
-        .get_document_body(&found.filepath, from_line, args.max_lines, None)
-        .map_err(internal)?
+        .body(&found.filepath, from_line, args.max_lines)?
         .unwrap_or_default();
     if args.line_numbers {
         text = add_line_numbers(&text, from_line);
@@ -425,15 +427,13 @@ struct MultiGetArgs {
     line_numbers: bool,
 }
 
-fn multi_get(store: &RqmdStore, args: MultiGetArgs) -> Result<CallToolResult, McpError> {
+fn multi_get(store: ScopedStore, args: MultiGetArgs) -> Result<CallToolResult, McpError> {
     // 0 means the default, not "skip everything".
     let max_bytes = args
         .max_bytes
         .filter(|&n| n != 0)
         .unwrap_or(DEFAULT_MAX_BYTES);
-    let bundle = store
-        .multi_get(&args.pattern, true, Some(max_bytes), None)
-        .map_err(internal)?;
+    let bundle = store.multi_get(&args.pattern, max_bytes)?;
     if bundle.docs.is_empty() && bundle.errors.is_empty() {
         let msg = format!("No files matched pattern: {}", args.pattern);
         return Ok(CallToolResult::error(vec![ContentBlock::text(msg)]));
@@ -477,8 +477,8 @@ fn truncate_lines(text: &str, max: usize) -> String {
     )
 }
 
-fn status(store: &RqmdStore) -> Result<CallToolResult, McpError> {
-    let status = store.status(None).map_err(internal)?;
+fn status(store: ScopedStore) -> Result<CallToolResult, McpError> {
+    let status = store.status()?;
     let collections: Vec<Value> = status
         .collections
         .iter()
@@ -522,11 +522,11 @@ fn status_summary(status: &IndexStatus) -> String {
 /// Read a document as a resource: always with line numbers. `path` is the
 /// decoded path in `uri`, which the answer repeats.
 pub fn read_resource(
-    store: &RqmdStore,
+    store: ScopedStore,
     path: &str,
     uri: String,
 ) -> Result<ReadResourceResult, McpError> {
-    let contents = match store.get(path, true, None).map_err(internal)? {
+    let contents = match store.get(path, true)? {
         FindDocumentOutcome::Found(doc) => {
             let text = add_line_numbers(doc.body.as_deref().unwrap_or(""), None);
             markdown(with_context(text, doc.context.as_deref()), uri)

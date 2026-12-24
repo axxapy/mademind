@@ -2,8 +2,8 @@
 //! them on the store's thread.
 //!
 //! The `instructions` a client gets on connecting name the document count, the
-//! collections and whether semantic search works yet, so they are rebuilt from
-//! the index after each update and embed.
+//! collections and whether semantic search works yet, of what the client may
+//! see, so they are rebuilt from the index after each update and embed.
 //!
 //! `query` doesn't rerank unless asked to, and the texts name the user's words
 //! for these notes. The stdio proxy (clients/mcp-stdio-proxy.ts) does the same
@@ -13,20 +13,23 @@
 //! Derived from rqmd-mcp 0.2.1, (c) 2026 Akira Ishino, a port of qmd's MCP
 //! server, (c) 2024-2026 Tobi Lütke; both MIT, see THIRD-PARTY-LICENSES.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, RwLock};
 
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, ListResourceTemplatesResult, ListToolsResult,
-    PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResponse, ResourceTemplate,
-    ServerCapabilities, ServerConfig,
+    CallToolRequestParams, CallToolResponse, DiscoverResult, Extensions, InitializeRequestParams,
+    InitializeResult, ListResourceTemplatesResult, ListToolsResult, PaginatedRequestParams,
+    ReadResourceRequestParams, ReadResourceResponse, ResourceTemplate, ServerCapabilities,
+    ServerConfig,
 };
 use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{ErrorData as McpError, ServerHandler};
 use rqmd_core::RqmdStore;
 use serde_json::Value;
 
+use super::scoped::Queries;
 use super::tools;
-use super::worker::StoreThread;
+use crate::access::Access;
 use crate::client::percent_decode;
 
 /// The names users actually say ("search qmd for X"), so agents map them to
@@ -57,32 +60,42 @@ Tips:
   - Use `minScore: 0.5` to filter low-confidence results.
   - Results include a `context` field describing the content type.";
 
-/// Latest instructions, shared between the engine's writers and every MCP
-/// request (reads). None until the index status could be read.
-#[derive(Clone, Default)]
-pub struct Instructions(Arc<RwLock<Option<String>>>);
+/// Latest instructions for each access that the config gives, shared between
+/// the engine's writers and every MCP request (reads; they don't wait for a
+/// running search). None until the index status could be read.
+#[derive(Clone)]
+pub struct Instructions(Arc<RwLock<BTreeMap<Access, Option<String>>>>);
 
 impl Instructions {
+    pub fn new(accesses: impl IntoIterator<Item = Access>) -> Self {
+        let none = accesses.into_iter().map(|access| (access, None)).collect();
+        Instructions(Arc::new(RwLock::new(none)))
+    }
+
     /// Rebuild from the store's current status (writer threads).
     pub fn refresh(&self, store: &RqmdStore) {
         // Locked before looking, so an older status never replaces a newer one.
         let Ok(mut current) = self.0.write() else {
             return;
         };
-        let Ok(status) = store.status(None) else { return };
         let context = store.get_global_context().ok().flatten();
-        let names: Vec<&str> = status.collections.iter().map(|c| c.name.as_str()).collect();
-        *current = Some(render(
-            status.total_documents,
-            context.as_deref(),
-            &names,
-            status.has_vector_index,
-            status.needs_embedding,
-        ));
+        for (access, text) in current.iter_mut() {
+            let Ok(status) = store.status(access.names()) else {
+                continue;
+            };
+            let names: Vec<&str> = status.collections.iter().map(|c| c.name.as_str()).collect();
+            *text = Some(render(
+                status.total_documents,
+                context.as_deref(),
+                &names,
+                status.has_vector_index,
+                status.needs_embedding,
+            ));
+        }
     }
 
-    fn current(&self) -> Option<String> {
-        self.0.read().ok().and_then(|t| t.clone())
+    fn current(&self, access: &Access) -> Option<String> {
+        self.0.read().ok()?.get(access)?.clone()
     }
 }
 
@@ -134,12 +147,12 @@ fn render(
 /// One per request; clones share the store thread and the instructions.
 #[derive(Clone)]
 pub struct McpServer {
-    store: StoreThread,
+    store: Queries,
     instructions: Instructions,
 }
 
 impl McpServer {
-    pub fn new(store: StoreThread, instructions: Instructions) -> Self {
+    pub fn new(store: Queries, instructions: Instructions) -> Self {
         McpServer {
             store,
             instructions,
@@ -147,12 +160,18 @@ impl McpServer {
     }
 }
 
-/// The store thread ended (it panicked).
-pub fn store_gone(_: anyhow::Error) -> McpError {
-    McpError::internal_error("rqmd store worker is unavailable", None)
+/// What the auth layer lets this request see. rmcp passes the HTTP request on
+/// in the extensions of every MCP request.
+fn access(extensions: &Extensions) -> Result<Access, McpError> {
+    extensions
+        .get::<axum::http::request::Parts>()
+        .and_then(|http| http.extensions.get::<Access>())
+        .cloned()
+        .ok_or_else(|| McpError::internal_error("no access decided for this request", None))
 }
 
 impl ServerHandler for McpServer {
+    /// Without instructions: they depend on the request.
     fn get_info(&self) -> ServerConfig {
         let mut info = ServerConfig::default();
         info.capabilities = ServerCapabilities::builder()
@@ -163,8 +182,30 @@ impl ServerHandler for McpServer {
         // key their settings on it.
         info.server_info.name = "rqmd".into();
         info.server_info.version = "0.2.1".into();
-        info.instructions = self.instructions.current();
         info
+    }
+
+    async fn initialize(
+        &self,
+        request: InitializeRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<InitializeResult, McpError> {
+        let access = access(&context.extensions)?;
+        let mut result = self.negotiate_initialize(&request)?;
+        result.instructions = self.instructions.current(&access);
+        context.peer.set_peer_info(request);
+        Ok(result)
+    }
+
+    /// What newer clients send instead of `initialize`.
+    async fn discover(
+        &self,
+        context: RequestContext<RoleServer>,
+    ) -> Result<DiscoverResult, McpError> {
+        let mut info = self.get_info();
+        info.instructions = self.instructions.current(&access(&context.extensions)?);
+        let versions = self.supported_protocol_versions().into_owned();
+        Ok(DiscoverResult::from_server_info(versions, info))
     }
 
     async fn list_tools(
@@ -180,12 +221,13 @@ impl ServerHandler for McpServer {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
+        let access = access(&context.extensions)?;
         let args = Value::Object(request.arguments.unwrap_or_default());
-        let call = self
-            .store
-            .run(move |store, rt| rt.block_on(tools::call(store, &request.name, args)));
+        let call = self.store.run(access, move |store, rt| {
+            rt.block_on(tools::call(store, &request.name, args))
+        });
         tokio::select! {
-            result = call => Ok(result.map_err(store_gone)??.into()),
+            result = call => Ok(result?.into()),
             // The client hung up; rmcp only says so, it doesn't drop this future.
             _ = context.ct.cancelled() => Err(McpError::internal_error("cancelled", None)),
         }
@@ -210,15 +252,16 @@ impl ServerHandler for McpServer {
     async fn read_resource(
         &self,
         request: ReadResourceRequestParams,
-        _: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, McpError> {
         let uri = request.uri;
         let path = percent_decode(uri.strip_prefix("qmd://").unwrap_or(&uri));
         let result = self
             .store
-            .run(move |store, _| tools::read_resource(store, &path, uri))
-            .await
-            .map_err(store_gone)??;
+            .run(access(&context.extensions)?, move |store, _| {
+                tools::read_resource(store, &path, uri)
+            })
+            .await?;
         Ok(result.into())
     }
 }

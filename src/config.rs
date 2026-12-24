@@ -225,6 +225,9 @@ pub struct ClientKey {
     /// OpenSSH public key line body: `ssh-ed25519 <base64>` (the comment part of
     /// an authorized_keys line, without the trailing comment).
     pub public_key: String,
+    /// Collections this client sees: exact names, or `["*"]` for all of them.
+    /// Must be set when there are rules.
+    pub collections: Option<Vec<String>>,
 }
 
 /// One source-IP auth rule. First matching rule (top to bottom in [auth])
@@ -236,6 +239,9 @@ pub struct AuthRule {
     pub ips: Vec<String>,
     /// Reject unauthenticated requests (401) from sources matching this rule.
     pub required: bool,
+    /// Collections unsigned requests see (as in `ClientKey`). Must be set with
+    /// required = false, and only then.
+    pub collections: Option<Vec<String>>,
     /// Client ids allowed under this rule (must be defined in [auth] clients).
     /// Empty = no client allowed (with required = true this is a block rule).
     pub clients: Vec<String>,
@@ -246,6 +252,7 @@ impl Default for AuthRule {
         AuthRule {
             ips: vec!["any".into()],
             required: true,
+            collections: None,
             clients: vec![],
         }
     }
@@ -695,11 +702,13 @@ timeout_minutes = 50
             AuthRule {
                 ips: vec!["127.0.0.1/32".into(), "::1/128".into()],
                 required: false,
+                collections: Some(vec!["*".into()]),
                 clients: vec![],
             },
             AuthRule {
                 ips: vec!["any".into()],
                 required: true,
+                collections: None,
                 clients: vec![],
             },
         ];
@@ -719,5 +728,7 @@ timeout_minutes = 50
         assert_eq!(cfg.collections["notes"].path, "/data/notes");
         assert_eq!(cfg.auth.rules.len(), 2);
         assert!(!cfg.auth.rules[0].required);
+        let scopes = cfg.scopes(EngineKind::Builtin).unwrap();
+        crate::auth::check_config(&cfg.auth, &scopes, EngineKind::Builtin).unwrap();
     }
 }

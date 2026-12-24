@@ -24,15 +24,17 @@ kind = "builtin"
 
 # Who may connect. Requests from this machine need nothing; everyone else must
 # sign them with a key listed here. Create one on the client with
-# `mademind genkey <id>` and paste the line it prints.
+# `mademind genkey <id>` and paste the line it prints. `collections` is what a
+# client (or an unsigned request) sees: names from above, or ["*"] for all.
 [auth]
 clients = [
-  # { id = "laptop", public_key = "ssh-ed25519 AAAA..." },
+  # { id = "laptop", public_key = "ssh-ed25519 AAAA...", collections = ["*"] },
 ]
 
 [[auth.rules]]
 ips = ["127.0.0.1/32", "::1/128"]
 required = false
+collections = ["*"]
 
 [[auth.rules]]
 ips = ["any"]

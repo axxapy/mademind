@@ -10,6 +10,7 @@
 //!
 //! Run the test suite:  cargo test   (no Docker, no models, no network needed)
 
+mod access;
 mod auth;
 mod cli;
 mod client;
@@ -90,7 +91,7 @@ fn serve(path: PathBuf) {
         ));
     };
     let scopes = cfg.scopes(kind).unwrap_or_else(|e| die(e));
-    let auth = auth::load_auth_state(&cfg.auth);
+    let auth = auth::load_auth_state(&cfg.auth, &scopes, kind);
     // Before the engine starts anything that dying here would leave behind.
     let port = cfg.http.port;
     let listener = std::net::TcpListener::bind(("0.0.0.0", port))
