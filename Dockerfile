@@ -30,6 +30,7 @@ RUN apt-get update -qq \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /build/target/release/mademind /usr/local/bin/mademind
+COPY LICENSE THIRD-PARTY-LICENSES /usr/share/doc/mademind/
 # Smoke assertion: fails the build if a shared lib is missing.
 RUN mademind healthcheck; test $? -eq 1
 # Index + models (~0.3GB embed model; more for rerank/expansion) live here.

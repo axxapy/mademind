@@ -126,4 +126,4 @@ Pushing a `vX.Y.Z` tag builds all platforms, publishes a GitHub release and push
 
 ## License
 
-AGPL-3.0. Search comes from [rqmd](https://github.com/stn/rqmd) (MIT, Akira Ishino), a port of [qmd](https://github.com/tobi/qmd) (MIT, Tobi Lütke) — thanks to both.
+AGPL-3.0. Search comes from [rqmd](https://github.com/stn/rqmd) (MIT, Akira Ishino), a port of [qmd](https://github.com/tobi/qmd) (MIT, Tobi Lütke) — thanks to both. Their license texts are in [THIRD-PARTY-LICENSES](THIRD-PARTY-LICENSES).

@@ -89,7 +89,7 @@ build() {
 package() {
   local name="$1" dir="mademind-$VERSION-$1"
   rm -rf "${OUT:?}/$dir" && mkdir -p "$OUT/$dir"
-  cp "$bin" LICENSE config.example.toml config.reference.toml "$OUT/$dir/"
+  cp "$bin" LICENSE THIRD-PARTY-LICENSES config.example.toml config.reference.toml "$OUT/$dir/"
   cp -R clients "$OUT/$dir/"
   rm -rf "$OUT/$dir/clients/test"
   if [[ $name == windows-* ]]; then

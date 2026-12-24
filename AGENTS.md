@@ -85,5 +85,6 @@ Things that bite:
 - `config.reference.toml` must match `Config::default()` (a test checks); update both together. `config.example.toml` is the short starting point (also tested to parse).
 - The pi extension inlines its own copy of the signing code (pi loads one file) — keep it in sync with `clients/lib/auth.ts` and `src/auth.rs`. How requests are made unique (`make_unique` in `src/client.rs`, `makeUnique` in `clients/lib/auth.ts`, `signedFetch` in the extension) must keep working with released servers and with qmd behind them.
 - The search engine is vendored: `vendor/rqmd-core` and `vendor/rqmd-mcp`, patched copies of 0.2.1. Read [vendor/README.md](vendor/README.md) before touching them and list every local change there. Their tests: `RQMD_SKIP_LLM_TESTS=1 cargo test -p rqmd-core -p rqmd-mcp` (without the variable they download ~1 GB of models to `~/.cache/qmd`).
+- Code taken from other projects keeps its notice: list it in `THIRD-PARTY-LICENSES`, which ships next to `LICENSE`.
 - `llama-cpp-2`/`-sys-2` are pinned exactly in `vendor/rqmd-core/Cargo.toml`: their API changes in patch releases. Bump both together, by hand.
 - Commits are small and logical (one concern each); docs are markdown without hard line wraps.

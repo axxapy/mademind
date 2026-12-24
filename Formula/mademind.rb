@@ -42,6 +42,8 @@ class Mademind < Formula
   end
 
   def install
+    # not in the archives up to 0.2.2
+    prefix.install "THIRD-PARTY-LICENSES" if File.exist?("THIRD-PARTY-LICENSES")
     if build.head?
       system "cargo", "install", *std_cargo_args
       pkgshare.install "clients", "config.example.toml", "config.reference.toml"
