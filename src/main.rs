@@ -52,7 +52,7 @@ fn main() {
         "serve" => serve(server_config_path(rest)),
         "healthcheck" => {
             let mut cfg = load_config(&server_config_path(rest));
-            apply_env_overrides(&mut cfg);
+            apply_env_overrides(&mut cfg).unwrap_or_else(|e| die(e));
             std::process::exit(healthcheck(cfg.http.port));
         }
         _ => match cli::run(cmd, rest) {
@@ -82,7 +82,7 @@ fn server_config_path(rest: &[String]) -> PathBuf {
 
 fn serve(path: PathBuf) {
     let mut cfg = load_config_strict(&path).unwrap_or_else(|e| die(e));
-    apply_env_overrides(&mut cfg);
+    apply_env_overrides(&mut cfg).unwrap_or_else(|e| die(e));
     let Some(kind) = EngineKind::parse(&cfg.engine.kind) else {
         die(format!(
             "unknown engine {:?} (want builtin or external)",

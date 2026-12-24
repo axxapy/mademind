@@ -16,7 +16,7 @@
 //! window is rejected (in-memory seen-cache). A captured request can't be
 //! replayed or altered (method/path/body are bound into the signature).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::net::IpAddr;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
@@ -211,20 +211,26 @@ fn parse_public_key(body: &str) -> Result<[u8; 32], String> {
     Ok(payload[19..51].try_into().unwrap())
 }
 
-/// Does `src` (IPv4 or IPv6, no port) fall inside `cidr` ("a.b.c.d/N" or
-/// "2001:db8::/48")? "any" matches everything. Malformed input -> false.
+/// "a.b.c.d/N", "2001:db8::/48" or a bare address (= a network of its own);
+/// None if malformed.
+fn parse_cidr(cidr: &str) -> Option<(IpAddr, u32)> {
+    let (net, bits) = match cidr.split_once('/') {
+        Some((net, bits)) => (net, Some(bits.parse::<u32>().ok()?)),
+        None => (cidr, None),
+    };
+    let net = IpAddr::from_str(net).ok()?;
+    let max = if net.is_ipv4() { 32 } else { 128 };
+    let bits = bits.unwrap_or(max);
+    (bits <= max).then_some((net, bits))
+}
+
+/// Does `src` (IPv4 or IPv6, no port) fall inside `cidr` (see parse_cidr)?
+/// "any" matches everything. Malformed input -> false.
 fn ip_in_cidr(src: &str, cidr: &str) -> bool {
     if cidr.eq_ignore_ascii_case("any") {
         return true;
     }
-    let (net, bits) = match cidr.split_once('/') {
-        Some((a, b)) => match b.parse::<u32>() {
-            Ok(n) => (a, n),
-            Err(_) => return false,
-        },
-        None => (cidr, 0), // bare address == /prefix of its own size
-    };
-    let (Ok(src_ip), Ok(net_ip)) = (IpAddr::from_str(src), IpAddr::from_str(net)) else {
+    let (Ok(src_ip), Some((net_ip, bits))) = (IpAddr::from_str(src), parse_cidr(cidr)) else {
         return false;
     };
     let (src_b, net_b): (Vec<u8>, Vec<u8>) = match (src_ip, net_ip) {
@@ -232,11 +238,6 @@ fn ip_in_cidr(src: &str, cidr: &str) -> bool {
         (IpAddr::V6(a), IpAddr::V6(b)) => (a.octets().to_vec(), b.octets().to_vec()),
         _ => return false, // v4 vs v6 mismatch
     };
-    let max = src_b.len() as u32 * 8;
-    if bits > max {
-        return false;
-    }
-    let bits = if cidr.contains('/') { bits } else { max };
     let full = (bits / 8) as usize;
     if src_b[..full] != net_b[..full] {
         return false;
@@ -254,6 +255,24 @@ fn sha256_hex(data: &[u8]) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+/// A rule that can't mean what was written would lock clients out, or let the
+/// next rule decide.
+fn check_rules(
+    rules: &[AuthRule],
+    keys: &HashMap<String, ed25519_dalek::VerifyingKey>,
+) -> Result<(), String> {
+    for r in rules {
+        if let Some(id) = r.clients.iter().find(|id| !keys.contains_key(*id)) {
+            return Err(format!("rule references undefined client {id:?}"));
+        }
+        let valid = |ip: &String| ip.eq_ignore_ascii_case("any") || parse_cidr(ip).is_some();
+        if let Some(ip) = r.ips.iter().find(|ip| !valid(ip)) {
+            return Err(format!("rule has an invalid network {ip:?} (want e.g. \"192.168.1.0/24\", \"::1\" or \"any\")"));
+        }
+    }
+    Ok(())
 }
 
 /// Build auth state from config. No rules -> None (disabled). A rule naming
@@ -275,16 +294,9 @@ pub fn load_auth_state(cfg: &AuthConfig) -> Option<Arc<AuthState>> {
             Err(e) => eprintln!("mademind: auth: skipping client {}: {e}", c.id),
         }
     }
-    let known: HashSet<&str> = keys.keys().map(|s| s.as_str()).collect();
-    for r in &cfg.rules {
-        for id in &r.clients {
-            if !known.contains(id.as_str()) {
-                eprintln!(
-                    "mademind: auth: rule references undefined client {id:?} — refusing to start"
-                );
-                std::process::exit(3);
-            }
-        }
+    if let Err(e) = check_rules(&cfg.rules, &keys) {
+        eprintln!("mademind: auth: {e} — refusing to start");
+        std::process::exit(3);
     }
     eprintln!(
         "mademind: auth on — {} client(s): {}, {} rule(s)",
@@ -415,6 +427,37 @@ pub(crate) mod tests {
         assert!(ip_in_cidr("1.2.3.4", "any"));
         assert!(!ip_in_cidr("not-an-ip", "10.0.0.0/8"));
         assert!(!ip_in_cidr("10.0.0.1", "10.0.0.0/33"));
+    }
+
+    #[test]
+    fn rules_that_cannot_match_are_refused() {
+        let (_sk, vk, _line) = test_keypair("laptop");
+        let keys = HashMap::from([("laptop".to_string(), vk)]);
+        let check = |ip: &str, client: &str| {
+            let rule = AuthRule {
+                ips: vec!["127.0.0.1".into(), ip.into()],
+                clients: vec![client.into()],
+                ..AuthRule::default()
+            };
+            check_rules(&[rule], &keys)
+        };
+        for ok in ["any", "::1", "10.0.0.0/8", "2001:db8::/48", "0.0.0.0/0"] {
+            assert_eq!(check(ok, "laptop"), Ok(()));
+        }
+        for bad in [
+            "10.0.0.0/33",
+            "10.0.0/8",
+            "10.0.0.0/",
+            "localhost",
+            "",
+            "::/129",
+        ] {
+            assert!(
+                check(bad, "laptop").unwrap_err().contains("network"),
+                "{bad}"
+            );
+        }
+        assert!(check("any", "nobody").unwrap_err().contains("nobody"));
     }
 
     #[test]

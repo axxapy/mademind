@@ -317,45 +317,60 @@ pub fn config_path() -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("/config/config.toml"))
 }
 
-fn env_parse<T: std::str::FromStr>(key: &str) -> Option<T> {
-    env::var(key).ok().and_then(|v| v.parse().ok())
+/// Env overrides (env wins over the config file). Applied after load_config.
+pub fn apply_env_overrides(cfg: &mut Config) -> Result<(), String> {
+    apply_overrides(cfg, |key| env::var(key).ok())
 }
 
-/// Env overrides (env wins over the config file). Applied after load_config.
-pub fn apply_env_overrides(cfg: &mut Config) {
-    if let Ok(v) = env::var("MADEMIND_ENGINE") {
-        cfg.engine.kind = v;
+fn apply_overrides(cfg: &mut Config, var: impl Fn(&str) -> Option<String>) -> Result<(), String> {
+    /// A number; an empty variable counts as unset (`PORT=` in an env file).
+    fn number<T: std::str::FromStr<Err = std::num::ParseIntError>>(
+        target: &mut T,
+        key: &str,
+        var: &impl Fn(&str) -> Option<String>,
+    ) -> Result<(), String> {
+        let value = var(key).unwrap_or_default();
+        if !value.trim().is_empty() {
+            *target = value
+                .trim()
+                .parse()
+                .map_err(|e| format!("invalid {key}={value:?}: {e}"))?;
+        }
+        Ok(())
     }
-    if let Ok(v) = env::var("MADEMIND_CACHE_DIR") {
-        cfg.engine.cache_dir = v;
+    for (target, key) in [
+        (&mut cfg.engine.kind, "MADEMIND_ENGINE"),
+        (&mut cfg.engine.cache_dir, "MADEMIND_CACHE_DIR"),
+        (&mut cfg.engine.db, "MADEMIND_DB"),
+        (&mut cfg.external.bin, "MADEMIND_QMD_BIN"),
+        (&mut cfg.external.upstream, "MADEMIND_UPSTREAM"),
+    ] {
+        if let Some(v) = var(key) {
+            *target = v;
+        }
     }
-    if let Ok(v) = env::var("MADEMIND_DB") {
-        cfg.engine.db = v;
-    }
-    if let Some(v) = env_parse("MADEMIND_THREADS") {
-        cfg.engine.threads = v;
-    }
-    if let Ok(v) = env::var("MADEMIND_QMD_BIN") {
-        cfg.external.bin = v;
-    }
-    if let Ok(v) = env::var("MADEMIND_UPSTREAM") {
-        cfg.external.upstream = v;
-    }
-    if let Some(v) = env_parse("PORT") {
-        cfg.http.port = v;
-    }
-    if let Some(v) = env_parse("MADEMIND_RESCAN_INTERVAL_MIN") {
-        cfg.watcher.rescan_minutes = v;
-    }
-    if let Some(v) = env_parse("MADEMIND_EMBED_INTERVAL_MIN") {
-        cfg.embed.interval_minutes = v;
-    }
-    if let Some(v) = env_parse("MADEMIND_EMBED_BOOT_DELAY_SEC") {
-        cfg.embed.boot_delay_seconds = v;
-    }
-    if let Some(v) = env_parse("MADEMIND_AUTH_TOLERANCE_SEC") {
-        cfg.auth.tolerance_secs = v;
-    }
+    number(&mut cfg.engine.threads, "MADEMIND_THREADS", &var)?;
+    number(&mut cfg.http.port, "PORT", &var)?;
+    number(
+        &mut cfg.watcher.rescan_minutes,
+        "MADEMIND_RESCAN_INTERVAL_MIN",
+        &var,
+    )?;
+    number(
+        &mut cfg.embed.interval_minutes,
+        "MADEMIND_EMBED_INTERVAL_MIN",
+        &var,
+    )?;
+    number(
+        &mut cfg.embed.boot_delay_seconds,
+        "MADEMIND_EMBED_BOOT_DELAY_SEC",
+        &var,
+    )?;
+    number(
+        &mut cfg.auth.tolerance_secs,
+        "MADEMIND_AUTH_TOLERANCE_SEC",
+        &var,
+    )
 }
 
 // Used by the builtin engine only.
@@ -476,11 +491,33 @@ mod tests {
         env::set_var("PORT", "9911");
         env::set_var("MADEMIND_ENGINE", "external");
         let mut cfg = parse_config_text("[http]\nport = 8888\n[engine]\nkind = \"builtin\"\n");
-        apply_env_overrides(&mut cfg);
+        apply_env_overrides(&mut cfg).unwrap();
         assert_eq!(cfg.http.port, 9911);
         assert_eq!(cfg.engine.kind, "external");
         env::remove_var("PORT");
         env::remove_var("MADEMIND_ENGINE");
+    }
+
+    #[test]
+    fn invalid_env_overrides_are_errors() {
+        let apply = |key: &'static str, value: &'static str| {
+            let mut cfg = Config::default();
+            apply_overrides(&mut cfg, |k| (k == key).then(|| value.to_string())).map(|_| cfg)
+        };
+        for key in [
+            "PORT",
+            "MADEMIND_THREADS",
+            "MADEMIND_RESCAN_INTERVAL_MIN",
+            "MADEMIND_EMBED_INTERVAL_MIN",
+            "MADEMIND_EMBED_BOOT_DELAY_SEC",
+            "MADEMIND_AUTH_TOLERANCE_SEC",
+        ] {
+            let e = apply(key, "abc").unwrap_err();
+            assert!(e.contains(key) && e.contains("abc"), "{e}");
+            assert!(apply(key, "7").is_ok(), "{key}");
+        }
+        assert!(apply("PORT", "70000").is_err());
+        assert_eq!(apply("PORT", "").unwrap().http.port, 8888);
     }
 
     #[test]

@@ -90,7 +90,7 @@ Response: `{"results": [{"docid", "file", "title", "score", "context", "line", "
 
 ## 5. Configuration
 
-One TOML file: `$MADEMIND_CONFIG`, default `/config/config.toml`. Every key has a default; unknown keys or invalid TOML make mademind log the error and use the built-in defaults. `config.example.toml` is the short starting point (collections, engine, auth); `config.reference.toml` lists every key with its default and is kept equal to the defaults by a test.
+One TOML file: `$MADEMIND_CONFIG`, default `/config/config.toml`. Every key has a default. `serve` exits on a missing file, invalid TOML, an unknown key, an invalid glob pattern, or an environment override or auth network it can't parse (§9); only `healthcheck`, which needs no more than the port, falls back to the defaults. `config.example.toml` is the short starting point (collections, engine, auth); `config.reference.toml` lists every key with its default and is kept equal to the defaults by a test.
 
 ### 5.1 Sections
 
@@ -111,7 +111,7 @@ One TOML file: `$MADEMIND_CONFIG`, default `/config/config.toml`. Every key has 
 
 ### 5.2 Environment overrides
 
-Win over the file: `MADEMIND_ENGINE`, `MADEMIND_CACHE_DIR`, `MADEMIND_DB`, `MADEMIND_THREADS`, `MADEMIND_QMD_BIN`, `MADEMIND_UPSTREAM`, `PORT`, `MADEMIND_RESCAN_INTERVAL_MIN`, `MADEMIND_EMBED_INTERVAL_MIN`, `MADEMIND_EMBED_BOOT_DELAY_SEC`, `MADEMIND_AUTH_TOLERANCE_SEC`.
+Win over the file: `MADEMIND_ENGINE`, `MADEMIND_CACHE_DIR`, `MADEMIND_DB`, `MADEMIND_THREADS`, `MADEMIND_QMD_BIN`, `MADEMIND_UPSTREAM`, `PORT`, `MADEMIND_RESCAN_INTERVAL_MIN`, `MADEMIND_EMBED_INTERVAL_MIN`, `MADEMIND_EMBED_BOOT_DELAY_SEC`, `MADEMIND_AUTH_TOLERANCE_SEC`. A number that does not parse is a startup error; an empty one counts as unset.
 
 ### 5.3 Builtin engine environment
 
@@ -218,7 +218,7 @@ All run on Bun, or Node ≥ 22.6 with `--experimental-strip-types`. Per-machine 
 
 - `mademind serve [-c <file>]` runs the server; the config is `-c`, else `$MADEMIND_CONFIG`, else `/config/config.toml`. A missing or invalid config exits with status 2 (no silent defaults). `mademind healthcheck [-c <file>]` exits 0 if the local server answers `/healthz` (the Docker health check). `mademind --version` prints the version; `mademind` alone prints help. Everything else is the client (§8.1).
 - SIGTERM or Ctrl-C: graceful HTTP shutdown, engine shutdown, the external child is stopped.
-- Startup errors (unknown engine, unbindable port, engine that fails to open) exit with status 2; an auth rule with an undefined client exits 3.
+- Startup errors (unknown engine, unbindable port, engine that fails to open) exit with status 2; an auth rule with an undefined client or a malformed network exits 3.
 
 ## 10. Builds and releases
 
