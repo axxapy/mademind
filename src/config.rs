@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::scope::{Collections, Scope};
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -380,7 +382,7 @@ impl EngineConfig {
 
 impl Config {
     /// Content roots: the collection paths (deduplicated). The watcher's
-    /// targets and the only paths /file serves.
+    /// targets.
     pub fn data_roots(&self) -> Vec<PathBuf> {
         let mut roots: Vec<PathBuf> = self
             .collections
@@ -392,11 +394,15 @@ impl Config {
         roots
     }
 
-    /// Collection name -> root directory (for /file).
-    pub fn collection_roots(&self) -> crate::files::Collections {
+    /// What each collection covers, as the `kind` engine reads its patterns.
+    pub fn scopes(&self, kind: EngineKind) -> Result<Collections, String> {
         self.collections
             .iter()
-            .map(|(name, c)| (name.clone(), PathBuf::from(&c.path)))
+            .map(|(name, c)| {
+                Scope::new(kind, Path::new(&c.path), &c.pattern, &c.ignore)
+                    .map(|scope| (name.clone(), scope))
+                    .map_err(|e| format!("[collections.{name}] {e}"))
+            })
             .collect()
     }
 

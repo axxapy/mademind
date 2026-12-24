@@ -408,4 +408,104 @@ mod tests {
         engine.shutdown().await;
         let _ = std::fs::remove_dir_all(&d);
     }
+
+    /// `/file` and the indexer must agree on what belongs to a collection.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn file_serves_exactly_what_is_indexed() {
+        use std::collections::BTreeSet;
+        use std::os::unix::fs::symlink;
+        let d = tmpdir("same-set");
+        let notes = d.join("notes");
+        let outside = d.join("outside");
+        let files = [
+            "top.md",
+            "UPPER_case Name.md",
+            "wait...what.md",
+            "one___two.md",
+            "Заметки/день 1.md",
+            "sub/deep/er/x.txt",
+            "sub/a_b/c.md",
+            "sub/a-b/d.md",
+            "sub/build.md",
+            "sub/data.json",
+            "sub/LOUD.MD",
+            ".env",
+            ".hidden.md",
+            ".git/HEAD.md",
+            "sub/.obsidian/w.md",
+            "node_modules/p/README.md",
+            "sub/vendor/v.md",
+            "dist/d.md",
+            "build/b.md",
+            "drafts/one.md",
+            "sub/drafts/two.md",
+            "sub/z.tmp.md",
+            "logs-2025-01-02/raw.txt",
+            "logs-2025-01-02/kept.md",
+        ];
+        for (dir, f) in files
+            .iter()
+            .map(|f| (&notes, *f))
+            .chain([(&outside, "secret.md")])
+        {
+            let p = dir.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, format!("# {f}\n\ntext\n")).unwrap();
+        }
+        symlink(outside.join("secret.md"), notes.join("link.md")).unwrap();
+        symlink(&outside, notes.join("linkdir")).unwrap();
+        symlink(notes.join("top.md"), notes.join("inside.md")).unwrap();
+        // the root may be a symlink itself
+        symlink(&notes, d.join("root")).unwrap();
+
+        let mut cfg = Config::default();
+        cfg.engine.db = d.join("index.sqlite").to_string_lossy().into();
+        cfg.collections.insert(
+            "notes".into(),
+            CollectionConfig {
+                path: d.join("root").to_string_lossy().into(),
+                pattern: "**/*.{md,txt}".into(),
+                ignore: vec![
+                    "/drafts/".into(),
+                    "*.tmp.md".into(),
+                    "**/*-20[0-9][0-9]-*/**/*.txt".into(),
+                ],
+                ..CollectionConfig::default()
+            },
+        );
+        let scopes = cfg.scopes(crate::config::EngineKind::Builtin).unwrap();
+        let engine = Builtin::open(&cfg).unwrap();
+        engine.update().await.unwrap();
+        let store = open_store(RqmdStoreOptions {
+            db_path: cfg.engine.db_path(),
+            config_path: None,
+            config: None,
+        })
+        .unwrap();
+        let indexed: BTreeSet<String> = store.internal().with_connection(|c| {
+            c.prepare("SELECT path FROM documents WHERE active = 1")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        });
+
+        let serve = |p: &str| crate::files::handle_file(Some(&format!("path={p}")), &scopes);
+        let served: BTreeSet<String> = files
+            .iter()
+            .chain(&["link.md", "linkdir/secret.md", "inside.md"])
+            .filter(|f| serve(&format!("{}/root/{f}", d.display())).status() == 200)
+            .map(|f| rqmd_core::store::docid::handelize(f).unwrap())
+            .collect();
+        assert_eq!(served, indexed);
+        assert_eq!(indexed.len(), 11, "{indexed:?}");
+        // and every path a search can return is readable as it is
+        for hit in &indexed {
+            assert_eq!(serve(&format!("notes/{hit}")).status(), 200, "{hit}");
+        }
+        engine.shutdown().await;
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }

@@ -17,7 +17,8 @@
 # MADEMIND_FORCE_CPU, MADEMIND_LLAMA_GPU, MADEMIND_EXPAND_*.
 
 # What gets indexed: one table per collection. Each path is watched for
-# changes and is the only place /file serves from.
+# changes, and /file serves the indexed files and nothing else. A pattern that
+# doesn't parse stops the server at startup.
 [collections.notes]
 path = "/data/notes"
 pattern = "**/*.md"

@@ -83,10 +83,10 @@ Response: `{"results": [{"docid", "file", "title", "score", "context", "line", "
 
 `path` (percent-decoded, `+` = space) is one of:
 
-- an absolute path equal to, or below, a collection root;
+- an absolute path equal to, or below, a collection root (equal when the collection is a single file);
 - a search hit's path: `<collection>/<rel>` or `qmd://<collection>/<rel>`. The engine normalises the paths it returns (e.g. `AGENT_MEMORY.md` → `AGENT-MEMORY.md`); when such a path doesn't exist literally, the builtin engine maps it back to the file on disk.
 
-Anything containing `..`, outside every collection, or naming an unknown collection is 403. Missing `path` is 400, a missing file or a directory 404, files over 2 MiB 413. A served file comes with `x-mademind-file: <collection>/<rel>`: its real path inside the collection (percent-encoded), since hit paths may be normalised.
+`/file` serves only what the collection indexes: files matching its `pattern`, not matching its `ignore`, not below a dot directory, `node_modules`, `vendor`, `dist` or `build`, not dot files, and not symlinks (the indexer follows none; the collection root itself may be one). Everything else — also anything with a `..` component, outside every collection, or in an unknown collection — is 403, whether or not it exists. Missing `path` is 400, a missing file 404, files over 2 MiB 413. A served file comes with `x-mademind-file: <collection>/<rel>`: its real path inside the collection (percent-encoded), since hit paths may be normalised.
 
 ## 5. Configuration
 
@@ -96,7 +96,7 @@ One TOML file: `$MADEMIND_CONFIG`, default `/config/config.toml`. Every key has 
 
 | Section                | Keys                                                                                                                                                                  |
 | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `[collections.<name>]` | `path`, `pattern` (`**/*.md`), `ignore` (gitignore patterns), `context` (path prefix → description), `include_by_default` (true)                                      |
+| `[collections.<name>]` | `path`, `pattern` (`**/*.md`), `ignore` (gitignore patterns; external: qmd's globs), `context` (path prefix → description), `include_by_default` (true)                                      |
 | `[engine]`             | `kind` (`builtin`), `context` (applies to all collections), `cache_dir`, `db`, `threads` (4)                                                                          |
 | `[engine.models]`      | `embed`, `rerank`, `generate`: `hf:<org>/<repo>/<file>.gguf` or a local path; empty = engine default                                                                  |
 | `[external]`           | `bin` (`/usr/local/bin/qmd`), `host` (`127.0.0.1`), `port` (8181), `retry_seconds` (5), `upstream` (empty)                                                            |

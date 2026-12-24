@@ -18,6 +18,7 @@ mod engine;
 mod files;
 mod http;
 mod metrics;
+mod scope;
 mod tls;
 mod watcher;
 
@@ -83,6 +84,7 @@ fn serve(path: PathBuf) {
             cfg.engine.kind
         ));
     };
+    let scopes = cfg.scopes(kind).unwrap_or_else(|e| die(e));
     // The builtin engine (rqmd, llama.cpp) reads its settings from the
     // environment; set it before any thread exists.
     #[cfg(feature = "builtin-engine")]
@@ -134,7 +136,7 @@ fn serve(path: PathBuf) {
     }
 
     let state = Arc::new(http::AppState {
-        collections: cfg.collection_roots(),
+        collections: scopes,
         auth: auth::load_auth_state(&cfg.auth),
     });
     let app = http::router(state, engine.router());

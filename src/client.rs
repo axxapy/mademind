@@ -153,7 +153,7 @@ impl ClientConfig {
             return Some(p);
         }
         #[cfg(feature = "builtin-engine")]
-        return crate::files::find_by_handle(root, rel);
+        return crate::files::find_by_handle(root, rel, &|_| true);
         #[cfg(not(feature = "builtin-engine"))]
         None
     }

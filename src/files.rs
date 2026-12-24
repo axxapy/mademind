@@ -1,13 +1,15 @@
 //! GET /file?path=... — serve a note to clients without the notes mounted.
+//! Only what a collection indexes (src/scope.rs); anything else is refused.
 //! `path` is either absolute (inside a collection's root) or a search hit's
 //! own path: `<collection>/<rel>` or `qmd://<collection>/<rel>`.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
+
+use crate::scope::{Collections, Scope};
 
 pub const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
@@ -45,9 +47,6 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Collection name -> root directory.
-pub type Collections = BTreeMap<String, PathBuf>;
-
 /// `rel` as a path that can only point below what it is joined to: no `..`,
 /// and nothing absolute (`Path::join` would drop the root for `/etc/passwd`
 /// or, on Windows, `C:\x`).
@@ -63,103 +62,176 @@ fn relative(rel: &str) -> Option<PathBuf> {
     (!out.as_os_str().is_empty()).then_some(out)
 }
 
-/// Resolve `raw` to a path strictly inside one of the collection roots.
-/// Returns None for anything outside, including `..` traversal (also after
-/// percent-decoding, so `%2e%2e` does not bypass the check).
-fn resolve_data_path(raw: &str, collections: &Collections) -> Option<PathBuf> {
+/// A file a request may mean: `rel` below the root of collection `name`
+/// (empty = the root itself, for a collection that is a single file).
+#[derive(Debug)]
+struct Target<'a> {
+    name: &'a str,
+    scope: &'a Scope,
+    rel: PathBuf,
+}
+
+/// Every collection path `raw` can stand for. Empty for anything outside the
+/// collections, including `..` traversal (also after percent-decoding, so
+/// `%2e%2e` does not bypass the check). Looks at the text only.
+fn targets<'a>(raw: &str, collections: &'a Collections) -> Vec<Target<'a>> {
     let p = percent_decode(raw);
     if let Some(abs) = p.strip_prefix('/') {
-        // Absolute: must be a root itself or below one.
-        return collections.values().find_map(|root| {
-            let lossy = root.to_string_lossy();
-            let rp = lossy.trim_matches('/');
-            if abs == rp {
-                Some(root.clone())
-            } else {
-                abs.strip_prefix(format!("{rp}/").as_str())
-                    .and_then(relative)
-                    .map(|rest| root.join(rest))
-            }
-        });
+        // Absolute: a root itself or below one (collections can overlap).
+        return collections
+            .iter()
+            .filter_map(|(name, scope)| {
+                let root = scope.root.to_string_lossy();
+                let below = abs.strip_prefix(root.trim_matches('/'))?;
+                let rel = match below.strip_prefix('/') {
+                    Some(rest) => relative(rest)?,
+                    None if below.is_empty() => PathBuf::new(),
+                    None => return None,
+                };
+                Some(Target { name, scope, rel })
+            })
+            .collect();
     }
     // A search hit: <collection>/<rel>, optionally qmd://-prefixed.
     let hit = p.strip_prefix("qmd://").unwrap_or(&p);
-    let (name, rel) = hit.split_once('/')?;
-    let root = collections.get(name)?;
-    let direct = root.join(relative(rel)?);
-    if direct.exists() {
-        return Some(direct);
-    }
-    // The engine normalises the paths it returns (e.g. `AGENT_MEMORY.md` ->
-    // `AGENT-MEMORY.md`); map such a hit back to the file on disk.
-    #[cfg(feature = "builtin-engine")]
-    if let Some(found) = find_by_handle(root, rel) {
-        return Some(found);
-    }
-    Some(direct)
+    hit.split_once('/')
+        .and_then(|(name, rel)| {
+            let (name, scope) = collections.get_key_value(name)?;
+            let rel = relative(rel)?;
+            Some(Target { name, scope, rel })
+        })
+        .into_iter()
+        .collect()
 }
 
-/// Walk `root` along `rel`, at each level picking the entry whose rqmd
-/// "handle" (its normalised form inside a path) equals that segment.
-/// Directories and the final file normalise differently (the file keeps its
-/// extension), so each is measured in its position in a path.
-#[cfg(feature = "builtin-engine")]
-pub(crate) fn find_by_handle(root: &Path, rel: &str) -> Option<PathBuf> {
-    use rqmd_core::store::docid::handelize;
-    let segments: Vec<&str> = rel.split('/').collect();
-    let mut dir = root.to_path_buf();
-    for (i, want) in segments.iter().enumerate() {
-        let last = i + 1 == segments.len();
-        let entry = fs::read_dir(&dir).ok()?.flatten().find(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            if name == *want {
-                return true;
+#[derive(Debug, PartialEq, Eq)]
+enum Refusal {
+    /// Not something the collection indexes; says nothing about whether it exists.
+    Forbidden,
+    Missing,
+}
+
+impl Target<'_> {
+    /// The file on disk (canonical path) and its real path in the collection,
+    /// if the indexer would index it.
+    fn locate(&self) -> Result<(PathBuf, PathBuf), Refusal> {
+        let single_file = self.rel.as_os_str().is_empty();
+        if !single_file && !self.scope.indexes(&self.rel) {
+            return Err(Refusal::Forbidden);
+        }
+        // The indexer neither follows nor indexes symlinks below the root.
+        let mut path = self.scope.root.clone();
+        for part in self.rel.components() {
+            path.push(part);
+            match fs::symlink_metadata(&path) {
+                Ok(m) if m.is_symlink() => return Err(Refusal::Forbidden),
+                Ok(_) => {}
+                Err(_) => return Err(Refusal::Missing),
             }
-            let handle = if last {
-                handelize(&name).ok()
-            } else {
-                // as a directory: the first component of "<name>/x"
-                handelize(&format!("{name}/x"))
-                    .ok()
-                    .and_then(|h| h.split('/').next().map(str::to_string))
-            };
-            handle.as_deref() == Some(*want)
-        })?;
-        dir = entry.path();
+        }
+        // Second line of defence, on what the filesystem says the file is:
+        // it lies in the root (which may be a symlink itself), and its name as
+        // stored passes too (`GET` of another case on a case-insensitive disk).
+        let real = path.canonicalize().map_err(|_| Refusal::Missing)?;
+        let root = self
+            .scope
+            .root
+            .canonicalize()
+            .map_err(|_| Refusal::Missing)?;
+        let rel = real
+            .strip_prefix(root)
+            .map_err(|_| Refusal::Forbidden)?
+            .to_path_buf();
+        if !single_file && !self.scope.indexes(&rel) {
+            return Err(Refusal::Forbidden);
+        }
+        Ok((real, rel))
     }
-    Some(dir)
 }
 
-/// Does the existing file `target` really lie in one of the roots, once every
-/// symlink is followed? (A root may be a symlink itself, or a single file.)
-fn inside_a_root(target: &Path, collections: &Collections) -> bool {
-    let Ok(real) = target.canonicalize() else {
-        return false;
-    };
-    collections
-        .values()
-        .filter_map(|root| root.canonicalize().ok())
-        .any(|root| real.starts_with(root))
+/// The file `raw` names: canonical path, and `<collection>/<rel>` with its
+/// real name (just `<collection>` when the root is the file itself).
+fn resolve(raw: &str, collections: &Collections) -> Result<(PathBuf, String), Refusal> {
+    let mut refusal = Refusal::Forbidden;
+    for t in targets(raw, collections) {
+        let found = t.locate();
+        // The engine normalises the paths it returns (e.g. `AGENT_MEMORY.md` ->
+        // `AGENT-MEMORY.md`); map such a hit back to the file on disk.
+        #[cfg(feature = "builtin-engine")]
+        let found = found.or_else(|refused| {
+            let root = &t.scope.root;
+            let at = |path: &Path| {
+                let rel = path.strip_prefix(root).ok()?.to_path_buf();
+                Target { rel, ..t }.locate().ok()
+            };
+            find_by_handle(root, &t.rel.to_string_lossy(), &|p| at(p).is_some())
+                .and_then(|p| at(&p))
+                .ok_or(refused)
+        });
+        match found {
+            Ok((real, rel)) if rel.as_os_str().is_empty() => return Ok((real, t.name.into())),
+            Ok((real, rel)) => return Ok((real, format!("{}/{}", t.name, rel.to_string_lossy()))),
+            Err(Refusal::Missing) => refusal = Refusal::Missing,
+            Err(Refusal::Forbidden) => {}
+        }
+    }
+    Err(refusal)
+}
+
+/// The file below `root` that the engine lists as `rel`: walks the tree along
+/// `rel`, matching real names first, then rqmd "handles" (its normalised
+/// names), and backtracks when a match leads nowhere (`a_b/` next to `a-b/`).
+/// `accept` has the last word on a file.
+#[cfg(feature = "builtin-engine")]
+pub(crate) fn find_by_handle(
+    root: &Path,
+    rel: &str,
+    accept: &dyn Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    use rqmd_core::store::docid::handelize;
+
+    fn walk(dir: &Path, want: &[&str], accept: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
+        let mut entries: Vec<(bool, String, PathBuf)> = fs::read_dir(dir)
+            .ok()?
+            .flatten()
+            .map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                (name != want[0], name, e.path())
+            })
+            .collect();
+        entries.sort();
+        entries.into_iter().find_map(|(_, name, path)| {
+            if path.is_dir() {
+                // As a directory: whatever precedes "x" in "<name>/x". That can
+                // be no segment at all ("---") or several ("a___b" -> "a/b").
+                let handle = handelize(&format!("{name}/x")).ok()?;
+                let mut parts: Vec<&str> = handle.split('/').collect();
+                parts.pop();
+                if parts.is_empty() && path.is_symlink() {
+                    return None; // could lead back here without end
+                }
+                let by_name = (want[0] == name && want.len() > 1).then_some(1);
+                let by_handle =
+                    (want.len() > parts.len() && want.starts_with(&parts)).then_some(parts.len());
+                by_name
+                    .into_iter()
+                    .chain(by_handle.filter(|n| by_name != Some(*n)))
+                    .find_map(|n| walk(&path, &want[n..], accept))
+            } else {
+                let want = want.join("/");
+                (name == want || handelize(&name).is_ok_and(|h| h == want))
+                    .then_some(path)
+                    .filter(|p| accept(p))
+            }
+        })
+    }
+    walk(root, &rel.split('/').collect::<Vec<_>>(), accept)
 }
 
 /// Header naming the served file's real path inside its collection
 /// (`<collection>/<rel>`, percent-encoded): hit paths are normalised, and
 /// clients need the real name to find or edit the file.
 pub const FILE_HEADER: &str = "x-mademind-file";
-
-/// `<collection>/<rel>` of a resolved file (or just `<collection>` when the
-/// collection root is the file itself).
-fn collection_path(target: &Path, collections: &Collections) -> Option<String> {
-    collections.iter().find_map(|(name, root)| {
-        let rel = target.strip_prefix(root).ok()?;
-        let rel = rel.to_string_lossy();
-        Some(if rel.is_empty() {
-            name.clone()
-        } else {
-            format!("{name}/{rel}")
-        })
-    })
-}
 
 /// Percent-encode everything but unreserved characters and `/`, so any file
 /// name fits in a header value.
@@ -196,18 +268,14 @@ pub fn handle_file(query: Option<&str>, collections: &Collections) -> Response {
     let Some(q) = query.and_then(|q| q.strip_prefix("path=")) else {
         return (StatusCode::BAD_REQUEST, "missing path").into_response();
     };
-    let Some(target) = resolve_data_path(q, collections) else {
-        return (StatusCode::FORBIDDEN, "forbidden").into_response();
+    let (target, name) = match resolve(q, collections) {
+        Ok(found) => found,
+        Err(Refusal::Forbidden) => return (StatusCode::FORBIDDEN, "forbidden").into_response(),
+        Err(Refusal::Missing) => return (StatusCode::NOT_FOUND, "not found").into_response(),
     };
-    // Second line of defence, whatever the checks on the path's text missed.
-    if target.exists() && !inside_a_root(&target, collections) {
-        return (StatusCode::FORBIDDEN, "forbidden").into_response();
-    }
     let mut resp = serve_file_bytes(&target);
     if resp.status() == StatusCode::OK {
-        if let Some(v) = collection_path(&target, collections)
-            .and_then(|p| header::HeaderValue::from_str(&pct_encode(&p)).ok())
-        {
+        if let Ok(v) = header::HeaderValue::from_str(&pct_encode(&name)) {
             resp.headers_mut().insert(FILE_HEADER, v);
         }
     }
@@ -217,6 +285,8 @@ pub fn handle_file(query: Option<&str>, collections: &Collections) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scope::tests::markdown;
+    use std::collections::BTreeMap;
 
     fn tmpdir(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("mademind-files-{}-{}", tag, std::process::id()));
@@ -225,8 +295,20 @@ mod tests {
         d
     }
 
+    fn collections<const N: usize>(roots: [(String, PathBuf); N]) -> Collections {
+        BTreeMap::from(roots.map(|(name, root)| (name, markdown(&root))))
+    }
+
+    /// What `raw` stands for, before looking at the disk.
+    fn resolve_data_path(raw: &str, collections: &Collections) -> Option<PathBuf> {
+        targets(raw, collections)
+            .iter()
+            .map(|t| t.scope.root.join(&t.rel))
+            .next()
+    }
+
     fn roots() -> Collections {
-        Collections::from([
+        collections([
             ("notes".into(), PathBuf::from("/data/notes")),
             ("soul".into(), PathBuf::from("/data/agent/SOUL.md")),
         ])
@@ -280,20 +362,18 @@ mod tests {
         let d = tmpdir("handle");
         fs::create_dir_all(d.join("My Specs")).unwrap();
         fs::write(d.join("My Specs/AGENT_MEMORY QMD.md"), "spec").unwrap();
-        let rts = Collections::from([("notes".into(), d.clone())]);
+        let rts = collections([("notes".into(), d.clone())]);
         let want = d.join("My Specs/AGENT_MEMORY QMD.md");
+        let on_disk = |raw: &str, c| resolve(raw, c).ok().map(|(path, _)| path);
         // literal path still works
         assert_eq!(
-            resolve_data_path("notes/My Specs/AGENT_MEMORY QMD.md", &rts),
+            on_disk("notes/My Specs/AGENT_MEMORY QMD.md", &rts),
             Some(want.clone())
         );
         // the engine's normalised form of it resolves to the same file
         let handle = rqmd_core::store::docid::handelize("My Specs/AGENT_MEMORY QMD.md").unwrap();
         assert_ne!(handle, "My Specs/AGENT_MEMORY QMD.md");
-        assert_eq!(
-            resolve_data_path(&format!("notes/{handle}"), &rts),
-            Some(want)
-        );
+        assert_eq!(on_disk(&format!("notes/{handle}"), &rts), Some(want));
         assert_eq!(
             handle_file(Some(&format!("path=notes/{handle}")), &rts).status(),
             200
@@ -332,7 +412,7 @@ mod tests {
             assert_eq!(resolve_data_path(raw, &roots()), None, "{raw}");
         }
         // A root written with a trailing slash behaves the same.
-        let rts = Collections::from([("notes".into(), PathBuf::from("/data/notes/"))]);
+        let rts = collections([("notes".into(), PathBuf::from("/data/notes/"))]);
         assert_eq!(resolve_data_path("/data/notes//etc/passwd", &rts), None);
         assert_eq!(
             resolve_data_path("/data/notes/a.md", &rts),
@@ -363,7 +443,7 @@ mod tests {
         symlink(d.join("secret.md"), d.join("notes/link.md")).unwrap();
         symlink(d.join("notes"), d.join("notes-link")).unwrap();
         symlink(d.join("notes/a.md"), d.join("file-link.md")).unwrap();
-        let rts = Collections::from([
+        let rts = collections([
             ("notes".into(), d.join("notes")),
             ("linked".into(), d.join("notes-link")),
             ("one".into(), d.join("file-link.md")),
@@ -377,6 +457,113 @@ mod tests {
         assert_eq!(get("linked/a.md".into()), 200);
         assert_eq!(get(format!("{dp}/notes-link/a.md")), 200);
         assert_eq!(get(format!("{dp}/file-link.md")), 200);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn only_what_the_collection_indexes() {
+        let d = tmpdir("indexed");
+        for f in [
+            "a.md",
+            "wait...what.md",
+            ".env",
+            "credentials.json",
+            ".git/config.md",
+            "node_modules/x/README.md",
+            "drafts/b.md",
+        ] {
+            fs::create_dir_all(d.join(f).parent().unwrap()).unwrap();
+            fs::write(d.join(f), "x").unwrap();
+        }
+        let scope = |ignore: &[String]| {
+            Scope::new(crate::config::EngineKind::Builtin, &d, "**/*.md", ignore).unwrap()
+        };
+        let rts = BTreeMap::from([("n".to_string(), scope(&["drafts/**".into()]))]);
+        let get = |p: &str| {
+            let hit = handle_file(Some(&format!("path=n/{p}")), &rts).status();
+            let abs = handle_file(Some(&format!("path={}/{p}", d.display())), &rts).status();
+            assert_eq!(hit, abs, "{p}");
+            hit
+        };
+        assert_eq!(get("a.md"), 200);
+        assert_eq!(get("wait...what.md"), 200);
+        assert_eq!(get("no-such.md"), 404);
+        // Refused alike whether they exist or not.
+        for p in [
+            ".env",
+            ".envrc",
+            "credentials.json",
+            "missing.json",
+            ".git/config.md",
+            ".git/missing.md",
+            "node_modules/x/README.md",
+            "node_modules/x/missing.md",
+            "drafts/b.md",
+            "drafts/missing.md",
+        ] {
+            assert_eq!(get(p), 403, "{p}");
+        }
+        // Served when another collection covers it.
+        let both = BTreeMap::from([
+            ("a".to_string(), scope(&["drafts/**".into()])),
+            ("b".to_string(), scope(&[])),
+        ]);
+        let r = handle_file(Some(&format!("path={}/drafts/b.md", d.display())), &both);
+        assert_eq!(r.status(), 200);
+        assert_eq!(r.headers()[FILE_HEADER], "b/drafts/b.md");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_are_refused_like_the_indexer_skips_them() {
+        use std::os::unix::fs::symlink;
+        let d = tmpdir("links");
+        fs::create_dir_all(d.join("real")).unwrap();
+        fs::write(d.join("real/a.md"), "x").unwrap();
+        symlink(d.join("real"), d.join("dir")).unwrap();
+        symlink("/no/such/file", d.join("dangling.md")).unwrap();
+        symlink(d.join("real/a.md"), d.join("inside.md")).unwrap();
+        let rts = collections([("n".into(), d.clone())]);
+        let get = |p: &str| handle_file(Some(&format!("path=n/{p}")), &rts).status();
+        assert_eq!(get("real/a.md"), 200);
+        for p in ["dir/a.md", "dir/missing.md", "dangling.md", "inside.md"] {
+            assert_eq!(get(p), 403, "{p}");
+        }
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[cfg(feature = "builtin-engine")]
+    #[test]
+    fn handles_prefer_exact_names_and_backtrack() {
+        let d = tmpdir("backtrack");
+        for f in [
+            "a_b/only-here.md",
+            "a-b/other.md",
+            "x_y.md",
+            "x-y.md",
+            "one___two.md",
+            "---/deep.md",
+            "p_q.json",
+            "p-q_.md",
+        ] {
+            fs::create_dir_all(d.join(f).parent().unwrap()).unwrap();
+            fs::write(d.join(f), f).unwrap();
+        }
+        let rts = collections([("n".into(), d.clone())]);
+        for (hit, real) in [
+            ("a-b/only-here.md", "a_b/only-here.md"),
+            ("a-b/other.md", "a-b/other.md"),
+            ("x-y.md", "x-y.md"),
+            ("x_y.md", "x_y.md"),
+            ("one/two.md", "one___two.md"),
+            ("deep.md", "---/deep.md"),
+            ("p-q.md", "p-q_.md"),
+        ] {
+            let (_, name) = resolve(&format!("n/{hit}"), &rts).unwrap_or_else(|_| panic!("{hit}"));
+            assert_eq!(name, format!("n/{real}"));
+        }
+        assert_eq!(resolve("n/p-q.json", &rts).unwrap_err(), Refusal::Forbidden);
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -407,7 +594,7 @@ mod tests {
         let d = tmpdir("hdr");
         fs::create_dir_all(d.join("Заметки")).unwrap();
         fs::write(d.join("Заметки/AGENT_MEMORY.md"), "x").unwrap();
-        let rts = Collections::from([("notes".into(), d.clone())]);
+        let rts = collections([("notes".into(), d.clone())]);
         let dp = d.to_string_lossy();
         for q in [
             format!("path={dp}/Заметки/AGENT_MEMORY.md"),
@@ -433,7 +620,7 @@ mod tests {
         fs::write(d.join("x.md"), "content-here").unwrap();
         let file_root = d.join("SOUL.md");
         fs::write(&file_root, "soul").unwrap();
-        let rts = Collections::from([("d".into(), d.clone()), ("soul".into(), file_root.clone())]);
+        let rts = collections([("d".into(), d.clone()), ("soul".into(), file_root.clone())]);
         let dp = d.to_string_lossy().to_string();
         let q = |s: String| handle_file(Some(&s), &rts).status();
         assert_eq!(q(format!("path={dp}/x.md")), 200);

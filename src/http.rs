@@ -19,8 +19,9 @@ use axum::routing::get;
 use axum::Router;
 
 use crate::auth::{self, AuthState};
-use crate::files::{handle_file, Collections};
+use crate::files::handle_file;
 use crate::metrics::{metric_add, metrics_render, normalize_path_label, unix_now};
+use crate::scope::Collections;
 
 /// Largest request body the auth layer buffers to check its signature.
 const MAX_SIGNED_BODY: usize = 16 * 1024 * 1024;
@@ -134,7 +135,7 @@ mod tests {
         let collections = roots
             .into_iter()
             .enumerate()
-            .map(|(i, p)| (format!("c{i}"), p))
+            .map(|(i, p)| (format!("c{i}"), crate::scope::tests::markdown(&p)))
             .collect();
         let engine = Router::new().fallback(any(|req: Request| async move {
             let body = axum::body::to_bytes(req.into_body(), 1 << 20)
